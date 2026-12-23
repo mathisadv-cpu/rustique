@@ -27,6 +27,15 @@ input::-webkit-calendar-picker-indicator{display:none!important}
 #fav.on{color:var(--rust)}#fav.on svg{fill:currentColor}
 #bar #restart{display:none;width:auto;padding:0 12px;background:var(--rust);color:light-dark(#fff,#2a1006);font-weight:600}
 .ready #bar #restart{display:block}
+.ext img{width:18px;height:18px;object-fit:contain}.ext b{font-size:13px}
+#bar #shop,#ask .yes{width:auto;padding:0 12px;background:var(--rust);color:light-dark(#fff,#2a1006);font-weight:600;white-space:nowrap}
+#exts{display:flex;max-width:35vw;overflow:hidden}
+#favs{display:flex;align-items:center;gap:2px;height:36px;padding:0 8px 4px;overflow:hidden}
+#favs button{flex:0 1 auto;max-width:170px;height:28px;padding:0 10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#ask{display:grid;grid-template-columns:32px 1fr auto auto;align-items:center;gap:12px;height:92px;padding:8px 14px;border-top:1px solid var(--hover)}
+#ask img{width:32px;height:32px;object-fit:contain}#ask b{font-size:14px}#ask p{margin:2px 0 0;max-height:52px;overflow:auto;line-height:1.35;color:var(--soft)}
+#ask button{height:34px;padding:0 14px}#ask .no{background:var(--hover)}
+[hidden]{display:none!important}
 #menu{display:flex;align-items:center;gap:6px;height:48px;padding:0 10px 4px;white-space:nowrap}
 #menu button{height:32px;padding:0 12px;background:var(--hover)}
 #notice{flex:1;text-align:right;overflow:hidden;text-overflow:ellipsis;color:var(--soft)}
@@ -40,10 +49,13 @@ input::-webkit-calendar-picker-indicator{display:none!important}
 <button id="home" title="Accueil" aria-label="Accueil"><svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5M6.5 10v9h11v-9"/></svg></button>
 <form><input id="addr" list="sugg" placeholder="Rechercher ou saisir une adresse" aria-label="Adresse" autocomplete="off" spellcheck="false"><datalist id="sugg"></datalist></form>
 <button id="fav" title="Favori (Ctrl+D)" aria-label="Favori"><svg viewBox="0 0 24 24"><path d="m12 4 2.5 5.200 5.700.8-4.100 4 1 5.700-5.100-2.700-5.100 2.700 1-5.700-4.100-4 5.700-.8z"/></svg></button>
+<button id="shop" hidden>Ajouter à Rustique</button><div id="exts"></div>
 <button id="restart" title="Redémarrer pour utiliser la nouvelle version">Redémarrer</button>
 <button id="more" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
 </div>
-<div id="menu"><button id="clear">Effacer les données de navigation</button><button id="check">Rechercher une mise à jour</button><span id="notice" role="status"></span></div>
+<div id="ask" role="alertdialog" aria-label="Ajouter une extension" hidden><img alt=""><div><b></b><p></p></div><button class="no">Annuler</button><button class="yes"></button></div>
+<div id="favs" hidden></div>
+<div id="menu" hidden><button data-go="general">Paramètres</button><button data-go="extensions">Extensions</button><button data-go="historique">Historique</button><button id="check">Rechercher une mise à jour</button><span id="notice" role="status"></span></div>
 <script>
 const $=id=>document.getElementById(id),addr=$('addr')
 const send=(cmd,more)=>window.ipc.postMessage(JSON.stringify({cmd,...more}))
@@ -67,6 +79,13 @@ function render(s){
   $('reload').title=s.loading?'Arrêter':'Actualiser'
   $('fav').classList.toggle('on',s.favorite);$('fav').disabled=!s.canFavorite
   document.body.classList.toggle('ready',s.updateReady)
+  $('home').hidden=!s.homeButton;$('shop').hidden=!s.shop;$('menu').hidden=!s.menu;$('favs').hidden=!s.favoritesBar;$('ask').hidden=!s.question
+  if(JSON.stringify(old.extensions)!==JSON.stringify(s.extensions))$('exts').replaceChildren(...s.extensions.map(x=>el('button',{className:'ext',title:x.name,onclick(){send('extensionPopup',{id:x.id})}},x.icon?el('img',{src:x.icon,alt:x.name}):el('b',{textContent:x.name[0]}))))
+  if(JSON.stringify(old.favorites)!==JSON.stringify(s.favorites))$('favs').replaceChildren(...s.favorites.map(f=>el('button',{textContent:f.title,title:f.url,onclick(){send('go',{text:f.url})},onauxclick(e){if(e.button===1)send('openUrl',{url:f.url})}})))
+  if(s.question){const q=s.question,a=$('ask');a.querySelector('img').src=q.icon;a.querySelector('img').style.visibility=q.icon?'':'hidden'
+    a.querySelector('b').textContent=q.known?`« ${q.name} » demande de nouvelles autorisations`:`Ajouter « ${q.name} » ?`
+    a.querySelector('p').textContent=q.permissions.length?'Elle pourra : '+q.permissions.join(' ; ')+'.':"Elle ne demande aucune autorisation particulière."
+    a.querySelector('.yes').textContent=q.known?'Accepter':'Ajouter'}
   $('notice').textContent=s.notice||'Rustique '+s.version
 }
 function focusAddress(){addr.focus();addr.select()}
@@ -74,7 +93,10 @@ function suggest(list){$('sugg').replaceChildren(...list.map(p=>el('option',{val
 for(const [id,cmd] of [['new','new'],['back','back'],['forward','forward'],['home','home'],['fav','favorite'],['restart','restart'],['check','checkUpdate']])$(id).onclick=()=>send(cmd)
 $('reload').onclick=()=>send(state.loading?'stop':'reload')
 $('more').onclick=()=>send('menu',{open:!state.menu})
-$('clear').onclick=()=>{if(confirm("Effacer l'historique, les cookies et le cache ? Vous serez déconnecté des sites. Vos favoris sont gardés."))send('clearData')}
+$('shop').onclick=()=>send('addExtension',{text:''})
+document.querySelector('.yes').onclick=()=>send('answerExtension',{accept:true})
+document.querySelector('.no').onclick=()=>send('answerExtension',{accept:false})
+for(const b of document.querySelectorAll('[data-go]'))b.onclick=()=>send('openSettings',{section:b.dataset.go})
 addr.oninput=()=>{typing=true;send('suggest',{text:addr.value})}
 addr.onfocus=()=>addr.select()
 addr.onblur=()=>{typing=false;addr.value=state.url||''}

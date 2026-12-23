@@ -1,12 +1,39 @@
 //! Un onglet : une vue WebView2 et les événements qu'elle envoie.
 
-use crate::{Cmd, Msg, Proxy, TabEvent, address};
+use crate::{Cmd, Msg, Proxy, TabEvent, address, settings::Settings};
+use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::UI::Input::KeyboardAndMouse::*,
-    core::{BOOL, Interface, PWSTR, Result},
+    core::{BOOL, HSTRING, Interface, PWSTR, Result},
 };
 use wry::{WebView, WebViewExtWindows};
+
+type Save = (ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Deferral);
+
+/// Ce que les pages consultent au moment où elles agissent.
+#[derive(Default)]
+pub struct Shared {
+    pub settings: RefCell<Settings>,
+    /// Sites sans HTTPS, pour ne pas insister.
+    pub no_https: RefCell<HashSet<String>>,
+    /// Téléchargements en attente d'un emplacement.
+    saves: RefCell<Vec<Option<Save>>>,
+}
+
+impl Shared {
+    /// Reprend un téléchargement ; sans chemin, il est annulé.
+    pub fn save_as(&self, index: usize, path: Option<PathBuf>) {
+        let Some((args, deferral)) = self.saves.borrow_mut().get_mut(index).and_then(Option::take) else { return };
+        unsafe {
+            let _ = match path {
+                Some(path) => args.SetResultFilePath(&HSTRING::from(path.as_path())),
+                None => args.SetCancel(true),
+            };
+            let _ = deferral.Complete();
+        }
+    }
+}
 
 pub struct Tab {
     pub id: u32,
@@ -18,11 +45,13 @@ pub struct Tab {
     pub back: bool,
     pub forward: bool,
     pub loading: bool,
+    /// Hôte dont on tente la version HTTPS.
+    pub upgrading: Option<String>,
 }
 
 impl Tab {
     pub fn new(id: u32, title: String, url: String) -> Self {
-        Self { id, view: None, title, url, icon: String::new(), back: false, forward: false, loading: false }
+        Self { id, view: None, title, url, icon: String::new(), back: false, forward: false, loading: false, upgrading: None }
     }
 
     pub fn load(&mut self, url: String) {
@@ -41,13 +70,13 @@ impl Tab {
     }
 }
 
-fn read(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
+pub fn read(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
     let mut s = PWSTR::null();
     get(&mut s)?;
     Ok(take_pwstr(s))
 }
 
-pub fn watch(view: &WebView, id: u32, proxy: &Proxy) -> Result<()> {
+pub fn watch(view: &WebView, id: u32, shared: &Rc<Shared>, proxy: &Proxy) -> Result<()> {
     let core = view.webview();
     let sender = || {
         let proxy = proxy.clone();
@@ -91,8 +120,20 @@ pub fn watch(view: &WebView, id: u32, proxy: &Proxy) -> Result<()> {
             &mut token,
         )?;
         let send = sender();
+        let https = shared.clone();
         core.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, _| {
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let url = read(|p| args.Uri(p))?;
+                    if https.settings.borrow().https_first
+                        && let Some(host) = address::insecure_host(&url)
+                        && !https.no_https.borrow().contains(host)
+                    {
+                        args.SetCancel(true)?;
+                        send(TabEvent::Insecure(url));
+                        return Ok(());
+                    }
+                }
                 send(TabEvent::Loading(true));
                 Ok(())
             })),
@@ -100,8 +141,17 @@ pub fn watch(view: &WebView, id: u32, proxy: &Proxy) -> Result<()> {
         )?;
         let send = sender();
         core.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                send(TabEvent::Loading(false));
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let (mut ok, mut error) = (BOOL(1), COREWEBVIEW2_WEB_ERROR_STATUS::default());
+                if let Some(args) = args {
+                    args.IsSuccess(&mut ok)?;
+                    args.WebErrorStatus(&mut error)?;
+                }
+                // Une page remplacée par une autre n'est pas une page en échec.
+                if !ok.as_bool() && error == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    return Ok(());
+                }
+                send(TabEvent::Loaded(ok.as_bool()));
                 Ok(())
             })),
             &mut token,
@@ -114,6 +164,14 @@ pub fn watch(view: &WebView, id: u32, proxy: &Proxy) -> Result<()> {
                     v.ContainsFullScreenElement(&mut on)?;
                     send(TabEvent::Fullscreen(on.as_bool()));
                 }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let send = sender();
+        core.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                send(TabEvent::Close);
                 Ok(())
             })),
             &mut token,
@@ -132,7 +190,135 @@ pub fn watch(view: &WebView, id: u32, proxy: &Proxy) -> Result<()> {
             )?;
         }
     }
+    let focus = proxy.clone();
+    unsafe {
+        // Un clic dans la page ferme la fenêtre d'une extension.
+        view.controller().add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = focus.send_event(Msg::PopupClosed);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    watch_requests(view, shared, proxy)?;
     watch_keys(view, false, proxy)
+}
+
+/// Fenêtres, autorisations et téléchargements demandés par une page.
+pub fn watch_requests(view: &WebView, shared: &Rc<Shared>, proxy: &Proxy) -> Result<()> {
+    let core = view.webview();
+    let mut token = 0;
+    unsafe {
+        let (state, sender) = (shared.clone(), proxy.clone());
+        core.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut clicked = BOOL(0);
+                args.IsUserInitiated(&mut clicked)?;
+                if !clicked.as_bool() && state.settings.borrow().block_popups {
+                    args.SetHandled(true)?;
+                    let _ = sender.send_event(Msg::PopupBlocked);
+                    return Ok(());
+                }
+                // Les vraies pop-up (connexion Google, paiement…) ont besoin de leur page d'origine.
+                let mut sized = BOOL(0);
+                args.WindowFeatures()?.HasSize(&mut sized)?;
+                if !sized.as_bool() {
+                    args.SetHandled(true)?;
+                    let _ = sender.send_event(Msg::Open(read(|p| args.Uri(p))?));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let state = shared.clone();
+        core.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                let s = state.settings.borrow();
+                let blocked = match kind {
+                    COREWEBVIEW2_PERMISSION_KIND_CAMERA => s.block_camera,
+                    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => s.block_microphone,
+                    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => s.block_location,
+                    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => s.block_notifications,
+                    COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => s.block_clipboard,
+                    _ => false,
+                };
+                if blocked {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                    // Le blocage général ne doit pas devenir un choix mémorisé pour ce site.
+                    if let Ok(args) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                        args.SetSavesInProfile(false)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let (state, sender) = (shared.clone(), proxy.clone());
+        if let Ok(core) = core.cast::<ICoreWebView2_4>() {
+            core.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    if !state.settings.borrow().download_ask {
+                        return Ok(());
+                    }
+                    let suggested = PathBuf::from(read(|p| args.ResultFilePath(p))?);
+                    let deferral = args.GetDeferral()?;
+                    let mut saves = state.saves.borrow_mut();
+                    let index = saves.len();
+                    saves.push(Some((args, deferral)));
+                    let sender = sender.clone();
+                    std::thread::spawn(move || {
+                        let name = suggested.file_name().unwrap_or_default().to_string_lossy();
+                        let mut dialog = rfd::FileDialog::new().set_file_name(name);
+                        if let Some(dir) = suggested.parent() {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        let _ = sender.send_event(Msg::SaveAs(index, dialog.save_file()));
+                    });
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Ferme la fenêtre d'une extension quand on clique ailleurs ou qu'elle le demande.
+pub fn watch_popup(view: &WebView, proxy: &Proxy) -> Result<()> {
+    let mut token = 0;
+    let (blur, close) = (proxy.clone(), proxy.clone());
+    unsafe {
+        view.controller().add_LostFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = blur.send_event(Msg::PopupClosed);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        view.webview().add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                let _ = close.send_event(Msg::PopupClosed);
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}
+
+/// Mesure une page ; `script` renvoie `[largeur, hauteur]`.
+pub fn measure(view: &WebView, script: &str, proxy: &Proxy) -> wry::Result<()> {
+    let proxy = proxy.clone();
+    view.evaluate_script_with_callback(script, move |json| {
+        if let Ok((width, height)) = serde_json::from_str::<(f64, f64)>(&json) {
+            let _ = proxy.send_event(Msg::PopupSize(width.max(1.0), height.max(1.0)));
+        }
+    })
 }
 
 /// Les raccourcis passent par WebView2 et non par la page : un site ne peut pas les imiter.
@@ -195,6 +381,7 @@ fn shortcut(key: u16, ctrl: bool, shift: bool, alt: bool, toolbar: bool) -> Opti
 
 pub fn label(tab: &Tab) -> &str {
     match (tab.url.starts_with(address::HOME), tab.title.is_empty()) {
+        _ if address::is_settings(&tab.url) => "Paramètres",
         (true, _) => "Nouvel onglet",
         (_, true) => &tab.url,
         _ => &tab.title,

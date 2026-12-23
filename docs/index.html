@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rustique, navigateur web en Rust</title>
-<meta name="description" content="Rustique est un navigateur web léger pour Windows, écrit en Rust : un seul fichier de 4 Mo, qui se met à jour tout seul.">
+<meta name="description" content="Rustique est un navigateur web léger pour Windows, écrit en Rust : un seul fichier de 5 Mo, qui se met à jour tout seul.">
 <meta property="og:title" content="Rustique">
 <meta property="og:description" content="Un navigateur web léger pour Windows, écrit en Rust.">
 <meta property="og:image" content="https://mathisadv-cpu.github.io/rustique/window.png">
@@ -43,16 +43,20 @@ footer{padding-block:72px 48px}
 <header>
 <div class="nav"><img src="icon.png" alt="">Rustique<a href="https://github.com/mathisadv-cpu/rustique">Code source</a></div>
 <h1>Un navigateur simple, écrit en Rust</h1>
-<p>Des onglets, des favoris, une barre d'adresse qui sait chercher. Tout tient dans un fichier de 4 Mo pour Windows 10 et 11.</p>
+<p>Des onglets, des favoris et vos extensions Chrome ou Edge. Tout tient dans un fichier de 5 Mo pour Windows 10 et 11.</p>
 <a class="get" href="https://github.com/mathisadv-cpu/rustique/releases/latest/download/rustique-setup.exe">Télécharger pour Windows</a><span class="note">ou la <a href="https://github.com/mathisadv-cpu/rustique/releases/latest/download/rustique.exe">version portable</a>, sans installation</span>
 <img class="shot" src="window.png" width="1200" height="800" alt="La fenêtre de Rustique, avec deux onglets ouverts et le site de Rust affiché">
 </header>
 <main>
 <section><h2>Ce qui change au quotidien</h2><div class="cols">
+<div><h3>Il accepte vos extensions</h3><p>Un bouton apparaît dans les boutiques Chrome et Edge. Vous voyez ce que l'extension pourra faire avant de l'ajouter.</p></div>
+<div><h3>Il se règle comme vous voulez</h3><p>Moteur de recherche, thème, protection contre le suivi, autorisations des sites, proxy : tout est dans une seule page, avec une recherche.</p></div>
+<div><h3>Il s'installe sans droits</h3><p>Pas besoin d'être administrateur. Une version portable existe aussi.</p></div>
 <div><h3>Il se met à jour seul</h3><p>Les nouvelles versions sont téléchargées depuis GitHub, vérifiées, puis installées. Il reste à redémarrer quand vous voulez.</p></div>
 <div><h3>Il reprend où vous étiez</h3><p>Vos onglets reviennent au démarrage. Chacun ne se charge que lorsque vous l'ouvrez.</p></div>
 <div><h3>Il garde vos données chez vous</h3><p>Favoris et historique restent sur votre PC, et un bouton efface vos traces. Rustique n'envoie aucune statistique.</p></div>
-</div></section>
+</div>
+<img class="shot" src="extensions.png" width="1200" height="714" loading="lazy" alt="La page des extensions de Rustique, avec uBlock Origin Lite installée"></section>
 <section><h2>Au clavier</h2><dl>
 <dt><kbd>Ctrl+T</kbd></dt><dd>Ouvrir un onglet</dd>
 <dt><kbd>Ctrl+W</kbd></dt><dd>Fermer l'onglet</dd>

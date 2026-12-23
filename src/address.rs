@@ -1,15 +1,21 @@
 //! Transforme ce que l'on tape dans la barre d'adresse en URL.
 
 pub const HOME: &str = "https://rustique-app.home/";
-const SEARCH: &str = "https://duckduckgo.com/?q=";
+pub const SETTINGS: &str = "https://rustique-settings.home/";
+/// Ce que l'on voit, et que l'on peut taper, pour la page des paramètres.
+const SETTINGS_ALIAS: &str = "rustique:parametres";
 
-pub fn resolve(input: &str) -> String {
+/// `search` : modèle du moteur de recherche, où `%s` est le texte.
+pub fn resolve(input: &str, search: &str) -> String {
     let text = input.trim();
     if text.is_empty() {
         return HOME.into();
     }
     let lower = text.to_ascii_lowercase();
-    if ["http://", "https://", "file://"].iter().any(|s| lower.starts_with(s)) || lower == "about:blank" {
+    if let Some(rest) = lower.strip_prefix(SETTINGS_ALIAS) {
+        return format!("{SETTINGS}{}", if rest.starts_with('#') { rest } else { "" });
+    }
+    if ["http://", "https://", "file://", "chrome-extension://"].iter().any(|s| lower.starts_with(s)) || lower == "about:blank" {
         return text.into();
     }
     let b = text.as_bytes();
@@ -19,13 +25,36 @@ pub fn resolve(input: &str) -> String {
     match host_kind(text) {
         Some(Host::Local) => format!("http://{text}"),
         Some(Host::Public) => format!("https://{text}"),
-        None => format!("{SEARCH}{}", encode(text, b"")),
+        None => search.replace("%s", &encode(text, b"")),
     }
 }
 
 /// Seules les vraies pages web vont dans l'historique et les favoris.
 pub fn is_web(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://")) && !url.starts_with(HOME)
+    (url.starts_with("https://") || url.starts_with("http://")) && !url.starts_with(HOME) && !is_settings(url)
+}
+
+pub fn is_settings(url: &str) -> bool {
+    url.starts_with(SETTINGS)
+}
+
+/// Texte de la barre d'adresse.
+pub fn display(url: &str) -> String {
+    match url.strip_prefix(SETTINGS) {
+        Some(section) => format!("{SETTINGS_ALIAS}{section}"),
+        None if url.starts_with(HOME) => String::new(),
+        None => url.into(),
+    }
+}
+
+/// Hôte d'une adresse `http://` publique, que l'on peut tenter en HTTPS.
+pub fn insecure_host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("http://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    // Un port précis ou une adresse locale : le site n'a sûrement pas de version HTTPS au même endroit.
+    let public = !host.contains([':', '@']) && matches!(host_kind(host), Some(Host::Public));
+    let local = [".local", ".localhost", ".lan", ".home", ".internal", ".test"].iter().any(|s| host.ends_with(s));
+    (public && !local).then_some(host)
 }
 
 enum Host {
@@ -70,6 +99,29 @@ fn encode(text: &str, keep: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SEARCH: &str = "https://duckduckgo.com/?q=";
+
+    fn resolve(input: &str) -> String {
+        super::resolve(input, "https://duckduckgo.com/?q=%s")
+    }
+
+    #[test]
+    fn internal_pages() {
+        let url = resolve("rustique:parametres#extensions");
+        assert_eq!(url, format!("{SETTINGS}#extensions"));
+        assert_eq!(display(&url), "rustique:parametres#extensions");
+        assert_eq!(display(HOME), "");
+        assert!(!is_web(&url));
+    }
+
+    #[test]
+    fn https_upgrade_targets() {
+        assert_eq!(insecure_host("http://example.com/a"), Some("example.com"));
+        for url in ["https://a.fr", "http://localhost/", "http://192.168.1.1/", "http://a.fr:8080/", "http://nas.local/"] {
+            assert_eq!(insecure_host(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn addresses() {

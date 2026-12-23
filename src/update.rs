@@ -3,6 +3,7 @@
 //! Le nouvel exécutable n'est installé que si son empreinte SHA-256
 //! correspond à celle publiée par GitHub pour ce fichier.
 
+use crate::extensions::hex;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -84,10 +85,6 @@ fn pick(release: Release, installed: &Version) -> Result<Option<Candidate>, Stri
         .ok_or("empreinte absente de la release")?
         .to_ascii_lowercase();
     Ok(Some(Candidate { version, url: asset.browser_download_url, sha256 }))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Paramètres</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f5f8f7,#102523);--side:light-dark(#dbe7e4,#17322f);--field:light-dark(#fff,#1d3a37);--ink:light-dark(#17302d,#e3efec);--soft:light-dark(#4b6662,#9db8b3);--line:light-dark(#c9dad6,#2c4a46);--rust:light-dark(#b0421f,#f08a5d);--on:light-dark(#fff,#2a1006)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;display:grid;grid-template-columns:230px 1fr;min-height:100vh;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif}
+aside{background:var(--side);padding:28px 14px}
+aside>div{position:sticky;top:28px}
+h1{margin:0 10px 18px;font:700 26px/1.1 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:-.02em}
+nav a{display:block;padding:8px 10px;border-radius:8px;color:inherit;text-decoration:none}
+nav a:hover{background:#0000000f}nav a.on{background:var(--rust);color:var(--on);font-weight:600}
+main{padding:28px clamp(18px,4vw,56px) 80px;max-width:900px;width:100%}
+h2{margin:0 0 14px;font:700 24px/1.2 "Segoe UI Variable Display","Segoe UI",sans-serif}
+h3{margin:30px 0 4px;font-size:16px}
+section{margin-bottom:48px}
+.row{display:grid;grid-template-columns:1fr auto;gap:4px 24px;align-items:center;padding:13px 0;border-top:1px solid var(--line)}
+.row small,.muted{display:block;color:var(--soft);font-size:13.5px}
+.row.wide{grid-template-columns:1fr}
+input,select,textarea,button{font:inherit;color:inherit}
+input[type=text],input[type=search],input[type=number],select,textarea{background:var(--field);border:1px solid var(--line);border-radius:8px;padding:7px 10px;width:300px;max-width:100%}
+input[type=number]{width:96px}textarea,.wide input[type=text]{width:100%}textarea{min-height:74px;resize:vertical}
+aside input[type=search]{width:100%;margin-bottom:14px}
+input[type=checkbox]{appearance:none;width:42px;height:24px;margin:0;border-radius:12px;background:var(--soft);position:relative;flex:none;transition:background .15s}
+input[type=checkbox]::after{content:"";position:absolute;inset:3px auto 3px 3px;width:18px;border-radius:50%;background:#fff;transition:transform .15s}
+input[type=checkbox]:checked{background:var(--rust)}input[type=checkbox]:checked::after{transform:translateX(18px)}
+button{background:var(--field);border:1px solid var(--line);border-radius:8px;padding:7px 14px}button:hover{border-color:var(--rust)}
+button.main{background:var(--rust);border-color:var(--rust);color:var(--on);font-weight:600}
+:focus-visible{outline:2px solid var(--rust);outline-offset:2px}
+.line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.line input[type=text],.line input[type=search]{flex:1;width:auto}
+.item{display:grid;grid-template-columns:36px 1fr auto;gap:14px;padding:16px 0;border-top:1px solid var(--line)}
+.item img{width:36px;height:36px;object-fit:contain}
+.page{display:grid;grid-template-columns:1fr auto;gap:2px 14px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.page a{color:inherit;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.page small{color:var(--soft);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
+.wipe label{display:flex;gap:10px;align-items:center;padding:5px 0}
+#bar{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:0 0 20px;padding:12px 16px;border-radius:10px;background:var(--side)}
+#bar span{flex:1}
+[hidden]{display:none!important}
+@media(max-width:680px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr}aside{padding:16px}aside>div{position:static}nav{display:flex;flex-wrap:wrap}.row{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<aside><div><h1>Paramètres</h1><input type="search" id="find" placeholder="Chercher un réglage" aria-label="Chercher un réglage"><nav></nav></div></aside>
+<main><div id="bar" role="status" hidden><span></span><button class="main">Redémarrer</button></div><div id="all"></div></main>
+<script>
+{
+const send=(cmd,more)=>window.ipc.postMessage(JSON.stringify({cmd,...more}))
+const el=(tag,props={},...kids)=>{const {data,...p}=props,e=Object.assign(document.createElement(tag),p);Object.assign(e.dataset,data);e.append(...kids);return e}
+const btn=(text,onclick,main)=>el('button',{textContent:text,onclick,className:main?'main':''})
+let state=null
+const save=(key,value)=>{state.settings[key]=value;send('set',{key,value})}
+// [clé, titre, aide, type, choix]
+const RESTART='Demande un redémarrage.'
+const sections=[
+['general','Démarrage',[
+ ['startup','Au lancement','','select',{restore:'Reprendre mes onglets',home:"Ouvrir la page d'accueil",pages:'Ouvrir des pages précises'}],
+ ['startupPages','Pages à ouvrir au lancement','Une adresse par ligne.','area',null,s=>s.startup==='pages'],
+ ['homepage',"Page d'accueil","Vide : l'accueil de Rustique.",'text'],
+ ['newTab','Page des nouveaux onglets',"Vide : l'accueil de Rustique.",'text'],
+ {title:'Navigateur par défaut',help:"Windows ouvre ses réglages : c'est vous qui choisissez.",node:()=>btn('Choisir Rustique…',()=>send('defaultBrowser'))}]],
+['recherche','Recherche',[
+ ['engine','Moteur de recherche','','select',{duckduckgo:'DuckDuckGo',google:'Google',bing:'Bing',qwant:'Qwant',ecosia:'Ecosia',startpage:'Startpage',brave:'Brave Search',wikipedia:'Wikipédia',custom:'Personnalisé'}],
+ ['customEngine','Adresse du moteur personnalisé','Avec %s à la place du texte cherché, par exemple https://exemple.fr/?q=%s','text',null,s=>s.engine==='custom'],
+ ['suggestions','Proposer mes favoris et mon historique pendant la saisie','Rien n\'est envoyé en ligne.','check']]],
+['apparence','Apparence',[
+ ['theme','Thème','','select',{auto:'Comme Windows',light:'Clair',dark:'Sombre'}],
+ ['forceDark','Assombrir tous les sites','Certains sites peuvent mal s\'afficher. '+RESTART,'check'],
+ ['zoom','Zoom des pages, en %','','number',[25,500]],
+ ['favoritesBar','Afficher la barre de favoris','','check'],
+ ['homeButton','Afficher le bouton Accueil','','check'],
+ ['statusBar',"Afficher l'adresse des liens survolés",'','check']]],
+['extensions','Extensions',[{custom:'ext'},
+ ['extensionUpdate','Mettre à jour les extensions automatiquement','Une extension qui demande de nouvelles autorisations attend votre accord.','check']]],
+['confidentialite','Confidentialité et sécurité',[
+ ['tracking','Protection contre le suivi','La version stricte peut gêner certains sites.','select',{0:'Aucune',1:'De base',2:'Équilibrée',3:'Stricte'}],
+ ['smartScreen','Bloquer les sites et téléchargements dangereux','SmartScreen vérifie des adresses auprès de Microsoft.','check'],
+ ['httpsFirst','Essayer la version sécurisée des sites','Passe de HTTP à HTTPS quand le site le permet.','check'],
+ ['hideLocalIp','Cacher mon adresse locale aux appels vidéo','Limite WebRTC. '+RESTART,'check'],
+ ['history',"Garder l'historique",'','check'],
+ {custom:'wipe'},
+ {head:'À chaque fermeture'},
+ ['exitHistory',"Effacer l'historique",'','check'],
+ ['exitCookies','Effacer les cookies et les données des sites','Vous serez déconnecté partout.','check'],
+ ['exitCache','Effacer les fichiers en cache','','check']]],
+['sites','Autorisations des sites',[
+ ['javascript','JavaScript','Presque tous les sites en ont besoin.','check'],
+ ['images','Images',RESTART,'check'],
+ ['autoplay','Lecture automatique des vidéos et du son',RESTART,'check'],
+ ['blockPopups','Bloquer les fenêtres surgissantes','','check'],
+ {head:'Refuser sans demander'},
+ ['blockCamera','Caméra','','check'],['blockMicrophone','Micro','','check'],['blockLocation','Position','','check'],['blockNotifications','Notifications','','check'],['blockClipboard','Lecture du presse-papiers','','check'],
+ {custom:'perms'}]],
+['saisie','Mots de passe et formulaires',[
+ ['passwords','Proposer de retenir les mots de passe','Ils sont chiffrés par Windows, sur ce PC.','check'],
+ ['autofill','Retenir ce que je tape dans les formulaires','','check']]],
+['telechargements','Téléchargements',[
+ ['downloadFolder','Dossier','','folder'],
+ ['downloadAsk','Demander où enregistrer chaque fichier','','check']]],
+['favoris','Favoris',[{custom:'favs'}]],
+['historique','Historique',[{custom:'history'}]],
+['systeme','Système',[
+ ['languages','Langues demandées aux sites','Par ordre de préférence, par exemple fr-FR,fr,en. Vide : celle de Windows. '+RESTART,'text'],
+ ['hardware','Accélération graphique',"À couper si l'affichage scintille. "+RESTART,'check'],
+ ['memorySaver','Économiser la mémoire des onglets cachés','','check'],
+ ['proxy','Proxy',RESTART,'select',{system:'Celui de Windows',none:'Aucun',custom:'Personnalisé'}],
+ ['proxyServer','Adresse du proxy','Par exemple socks5://127.0.0.1:9050','text',null,s=>s.proxy==='custom'],
+ ['userAgent','Identité du navigateur (user agent)','Vide : celle de WebView2.','text'],
+ ['devtools','Outils de développement','Touche F12.','check']]],
+['apropos','À propos',[{custom:'about'},
+ ['autoUpdate','Mettre à jour Rustique automatiquement','','check'],
+ {title:'Remettre tous les réglages à zéro',help:'Vos favoris, votre historique et vos extensions sont gardés.',node:()=>btn('Remettre à zéro',()=>{if(confirm('Remettre tous les réglages à zéro ?')){built=false;send('resetSettings')}})}]]]
+const KINDS={1:'Micro',2:'Caméra',3:'Position',4:'Notifications',5:'Capteurs',6:'Presse-papiers',7:'Téléchargements multiples',8:'Fichiers',9:'Lecture automatique',10:'Polices locales',11:'MIDI',12:'Gestion des fenêtres'}
+const row=(title,help,control,wide)=>{const l=el('label',{},title,help?el('small',{textContent:help}):'');if(control.id)l.htmlFor=control.id;return el('div',{className:'row'+(wide?' wide':'')},l,control)}
+const controls=[]
+function field([key,title,help,type,opts,when]){
+ let c,node
+ if(type==='check'){c=el('input',{type:'checkbox',onchange(){save(key,c.checked)}})}
+ else if(type==='select'){c=el('select',{onchange(){save(key,typeof state.settings[key]==='number'?+c.value:c.value)}},...Object.entries(opts).map(([value,textContent])=>el('option',{value,textContent})))}
+ else if(type==='area'){c=el('textarea',{onchange(){save(key,c.value)}})}
+ else if(type==='number'){c=el('input',{type:'number',min:opts[0],max:opts[1],step:5,onchange(){save(key,Math.round(Math.min(opts[1],Math.max(opts[0],+c.value||100))))}})}
+ else c=el('input',{type:'text',spellcheck:false,onchange(){save(key,c.value.trim())}})
+ c.id='s-'+key;node=c
+ if(type==='folder'){c.readOnly=true;node=el('div',{className:'line'},c,btn('Changer…',()=>send('pickDownloads')),btn('Par défaut',()=>save(key,'')))}
+ const r=row(title,help,node,['area','text','folder'].includes(type));if(node!==c)r.querySelector('label').htmlFor=c.id
+ controls.push(s=>{if(type==='check')c.checked=s[key];else if(document.activeElement!==c||type==='select')c.value=type==='folder'?s[key]||state.downloads:s[key];if(when)r.hidden=!when(s)})
+ return r
+}
+const custom={
+ext(){
+ const input=el('input',{type:'text',id:'ext-url',placeholder:'Adresse ou identifiant de l\'extension'}),add=()=>{if(input.value.trim()){send('addExtension',{text:input.value.trim()});input.value=''}}
+ input.onkeydown=e=>{if(e.key==='Enter')add()}
+ const list=el('div',{id:'ext-list'})
+ controls.push(()=>list.replaceChildren(...(state.extensions.length?state.extensions.map(x=>{
+  const on=el('input',{type:'checkbox',checked:x.enabled,onchange(){send('enableExtension',{id:x.id,on:on.checked})}});on.setAttribute('aria-label','Activer '+x.name)
+  return el('div',{className:'item'},x.icon?el('img',{src:x.icon,alt:''}):el('span'),
+   el('div',{},el('b',{textContent:x.name}),' ',el('span',{className:'muted',style:'display:inline',textContent:x.version}),el('small',{className:'muted',textContent:x.description}),
+    x.permissions.length?el('small',{className:'muted',textContent:'Peut : '+x.permissions.join(' ; ')}):'',
+    el('div',{className:'line',style:'margin-top:8px'},x.options?btn('Options',()=>send('extensionOptions',{id:x.id})):'',btn('Supprimer',()=>{if(confirm(`Supprimer « ${x.name} » et ses données ?`))send('removeExtension',{id:x.id})}))),on)}):[el('p',{className:'muted',textContent:'Aucune extension pour le moment.'})])))
+ return el('div',{},el('p',{textContent:'Ouvrez une boutique, choisissez une extension, puis cliquez sur « Ajouter à Rustique » dans la barre d\'outils.'}),
+  el('div',{className:'line'},btn('Boutique Chrome',()=>send('openUrl',{url:'https://chromewebstore.google.com/category/extensions'}),true),btn('Boutique Edge',()=>send('openUrl',{url:'https://microsoftedge.microsoft.com/addons/Microsoft-Edge-Extensions-Home'}),true),btn('Mettre à jour',()=>send('updateExtensions')),btn('Charger un dossier…',()=>send('loadExtension'))),
+  el('div',{className:'line',style:'margin:12px 0 18px'},input,btn('Ajouter',add)),list,
+  el('p',{className:'muted',textContent:"Le moteur WebView2 ne permet pas tout : les extensions qui gèrent les onglets, ou dont le bouton n'ouvre pas de fenêtre, peuvent ne pas marcher. Certaines ouvrent aussi leurs pages dans une fenêtre à part."}))
+},
+wipe(){
+ const kinds=[['history','Historique',1],['cookies','Cookies et données des sites',1],['cache','Fichiers en cache',1],['passwords','Mots de passe'],['forms','Saisie des formulaires']]
+ const boxes=kinds.map(([k,,on])=>el('input',{type:'checkbox',checked:!!on,data:{k}}))
+ const since=el('select',{},...[[1,'Dernière heure'],[24,'Dernières 24 heures'],[168,'7 derniers jours'],[720,'30 derniers jours'],[0,'Depuis toujours']].map(([value,textContent])=>el('option',{value,textContent})));since.setAttribute('aria-label','Période')
+ return el('div',{className:'wipe'},el('h3',{textContent:'Effacer mes données maintenant'}),...boxes.map((b,i)=>el('label',{},b,kinds[i][1])),el('div',{className:'line',style:'margin:8px 0 20px'},since,btn('Effacer',()=>{const what={hours:+since.value};for(const b of boxes)what[b.dataset.k]=b.checked;if(boxes.some(b=>b.checked)&&confirm('Effacer ces données ? Cette action est définitive.'))send('wipe',{what})},true)))
+},
+perms(){
+ const list=el('div');controls.push(()=>list.replaceChildren(...(state.permissions.length?state.permissions.map(p=>el('div',{className:'page'},el('div',{},p.origin,el('small',{textContent:(KINDS[p.kind]||'Autre')+' : '+(p.allowed?'autorisé':'refusé')})),btn('Oublier',()=>send('forgetPermission',{origin:p.origin,kind:p.kind})))):[el('p',{className:'muted',textContent:"Aucun site n'a reçu de réponse particulière."})])))
+ return el('div',{},el('h3',{textContent:'Réponses déjà données aux sites'}),list)
+},
+favs(){
+ const list=el('div');controls.push(()=>{if(!list.contains(document.activeElement)||document.activeElement.tagName!=='INPUT')list.replaceChildren(...(state.favorites.length?state.favorites.map(f=>{const n=el('input',{type:'text',value:f.title,onchange(){send('renameFavorite',{url:f.url,title:n.value})}});n.setAttribute('aria-label','Nom du favori');return el('div',{className:'page'},el('div',{},n,el('small',{textContent:f.url})),el('div',{className:'line'},btn('Ouvrir',()=>send('openUrl',{url:f.url})),btn('Supprimer',()=>send('removeFavorite',{url:f.url}))))}):[el('p',{className:'muted',textContent:"Aucun favori. Ajoutez-en un avec l'étoile ou Ctrl+D."})]))})
+ return el('div',{},el('div',{className:'line',style:'margin-bottom:16px'},btn('Importer…',()=>send('importFavorites')),btn('Exporter…',()=>send('exportFavorites'))),list)
+},
+history(){
+ const q=el('input',{type:'search',id:'hist',placeholder:"Chercher dans l'historique",oninput(){send('history',{text:q.value})}}),list=el('div',{id:'hist-list'})
+ window.showHistory=pages=>list.replaceChildren(...(pages.length?pages.map(p=>{const r=el('div',{className:'page'},el('div',{},el('a',{href:'#',textContent:p.title||p.url,style:'display:block',onclick(e){e.preventDefault();send('openUrl',{url:p.url})}}),el('small',{textContent:(p.at?new Date(p.at*1000).toLocaleString('fr-FR',{dateStyle:'medium',timeStyle:'short'})+' · ':'')+p.url})),btn('Supprimer',()=>{r.remove();send('removeHistory',{url:p.url})}));return r}):[el('p',{className:'muted',textContent:'Rien à afficher.'})]))
+ return el('div',{},el('div',{className:'line',style:'margin-bottom:16px'},q),list)
+},
+about(){
+ const v=el('span');controls.push(()=>v.textContent=`Rustique ${state.version}, avec le moteur WebView2 ${state.engine}`)
+ return row('Version','',el('div',{className:'line'},v,btn('Rechercher une mise à jour',()=>send('checkUpdate'))),true)
+}}
+let built=false
+function build(){
+ controls.length=0
+ document.getElementById('all').replaceChildren(...sections.map(([id,title,rows])=>el('section',{id:'p-'+id,data:{id}},el('h2',{textContent:title}),...rows.map(r=>Array.isArray(r)?field(r):r.custom?custom[r.custom]():r.head?el('h3',{textContent:r.head}):row(r.title,r.help,r.node())))))
+ document.querySelector('nav').replaceChildren(...sections.map(([id,title])=>el('a',{href:'#'+id,textContent:title})))
+ built=true
+}
+const find=document.getElementById('find')
+function show(){
+ const q=find.value.trim().toLowerCase(),id=sections.some(s=>s[0]===location.hash.slice(1))?location.hash.slice(1):'general'
+ for(const s of document.querySelectorAll('section')){
+  const all=!q||s.querySelector('h2').textContent.toLowerCase().includes(q);let hits=0
+  for(const r of s.querySelectorAll('.row')){const hit=all||r.textContent.toLowerCase().includes(q);r.style.display=hit?'':'none';hits+=hit}
+  s.hidden=q?!(all||hits):s.dataset.id!==id
+ }
+ for(const a of document.querySelectorAll('nav a')){const on=!q&&a.hash==='#'+id;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')}
+ if(!q&&id==='historique')send('history',{text:document.getElementById('hist').value})
+}
+find.oninput=show
+addEventListener('hashchange',()=>{find.value='';show();scrollTo(0,0)})
+const bar=document.getElementById('bar');bar.querySelector('button').onclick=()=>send('restart')
+window.update=s=>{
+ state=s;const first=!built;if(first)build()
+ for(const c of controls)c(s.settings)
+ bar.hidden=!s.restart&&!s.updateReady&&!s.notice
+ bar.querySelector('span').textContent=s.notice||(s.restart?'Certains réglages prendront effet au prochain démarrage.':'')
+ bar.querySelector('button').hidden=!s.restart&&!s.updateReady
+ if(first)show()
+}
+send('pageReady')
+}
+</script></html>

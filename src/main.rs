@@ -2,13 +2,23 @@
 
 mod address;
 mod browser;
+mod engine;
+mod extensions;
+mod instance;
+mod settings;
 mod store;
+mod system;
 mod tab;
 mod update;
 
 use browser::Browser;
+use engine::{SitePermission, Wipe};
+use extensions::Extension;
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use tao::{
     dpi::LogicalSize,
     event::{Event, StartCause, WindowEvent},
@@ -43,9 +53,33 @@ pub enum Cmd {
     FocusAddress,
     Fullscreen,
     Menu { open: bool },
-    ClearData,
     CheckUpdate,
     Restart,
+    OpenUrl { url: String },
+    // Page des paramètres
+    PageReady,
+    OpenSettings { section: String },
+    Set { key: String, value: serde_json::Value },
+    ResetSettings,
+    PickDownloads,
+    Wipe { what: Wipe },
+    DefaultBrowser,
+    ForgetPermission { origin: String, kind: i32 },
+    History { text: String },
+    RemoveHistory { url: String },
+    RemoveFavorite { url: String },
+    RenameFavorite { url: String, title: String },
+    ImportFavorites,
+    ExportFavorites,
+    // Extensions
+    AddExtension { text: String },
+    LoadExtension,
+    AnswerExtension { accept: bool },
+    RemoveExtension { id: String },
+    EnableExtension { id: String, on: bool },
+    ExtensionPopup { id: String },
+    ExtensionOptions { id: String },
+    UpdateExtensions,
 }
 
 /// Ce que les onglets signalent.
@@ -56,6 +90,11 @@ pub enum TabEvent {
     Icon(String),
     History { back: bool, forward: bool },
     Loading(bool),
+    /// Fin du chargement, réussi ou non.
+    Loaded(bool),
+    /// Page `http://` arrêtée pour essayer en HTTPS.
+    Insecure(String),
+    Close,
     Fullscreen(bool),
 }
 
@@ -67,11 +106,36 @@ pub enum Msg {
     /// `manual` : l'utilisateur a cliqué, il attend une réponse même négative.
     Update { manual: bool, result: Result<Option<semver::Version>, String> },
     AutoUpdate,
+    /// Rustique a été relancé, avec ou sans adresse.
+    Raise(String),
+    Notice(String),
+    PopupBlocked,
+    SaveAs(usize, Option<PathBuf>),
+    DownloadFolder(PathBuf),
+    Imported(Vec<store::Page>),
+    Permissions(Vec<SitePermission>),
+    PermissionsChanged,
+    /// Extension prête sur le disque, pas encore active.
+    ExtensionFetched { manual: bool, result: Result<Option<Extension>, String> },
+    ExtensionAdded(Result<Extension, String>),
+    Extensions(Vec<(String, bool)>),
+    ExtensionsChanged,
+    PopupSize(f64, f64),
+    PopupClosed,
+    Exit,
 }
 
 fn main() {
     // Lu avant toute mise à jour, qui déplace l'exécutable en cours.
     let exe = std::env::current_exe().ok();
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|a| a == instance::AFTER).is_some() {
+        if let Some(pid) = args.next().and_then(|p| p.parse().ok()) {
+            instance::wait_for(pid);
+        }
+    } else if instance::hand_over(args.peek().map_or("", String::as_str)) {
+        return;
+    }
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
@@ -89,19 +153,17 @@ fn main() {
         }
     });
 
-    let mut browser = Browser::new(window, proxy, std::env::args().nth(1));
+    instance::listen(proxy.clone());
+    let mut running = Some(Browser::new(window, proxy, args.next()));
     let mut save_at: Option<Instant> = None;
-    let mut closing = false;
 
     event_loop.run(move |event, _, flow| {
         // Des événements arrivent encore après la demande de sortie : on ne sort qu'une fois.
-        if closing {
-            return;
-        }
+        let Some(browser) = &mut running else { return };
         match event {
             Event::UserEvent(msg) => browser.handle(msg),
             Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => browser.quit = true,
+                WindowEvent::CloseRequested => browser.close_window(),
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => browser.layout(),
                 WindowEvent::Focused(true) => browser.focus_default(),
                 _ => {}
@@ -113,12 +175,16 @@ fn main() {
             _ => {}
         }
         if browser.quit {
-            closing = true;
             browser.save();
-            if browser.restart
+            let restart = browser.restart;
+            // Ferme les vues une à une : sinon des processus WebView2 peuvent rester en vie.
+            drop(running.take());
+            if restart
                 && let Some(exe) = &exe
             {
-                let _ = std::process::Command::new(exe).spawn();
+                let _ = std::process::Command::new(exe)
+                    .args([instance::AFTER, &std::process::id().to_string()])
+                    .spawn();
             }
             *flow = ControlFlow::Exit;
             return;

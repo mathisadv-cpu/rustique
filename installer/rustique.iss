@@ -48,6 +48,12 @@ Source: "..\target\release\rustique.exe"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\Rustique"; Filename: "{app}\rustique.exe"
 Name: "{userdesktop}\Rustique"; Filename: "{app}\rustique.exe"; Tasks: desktopicon
 
+; Clés créées par « Choisir Rustique… » dans les paramètres, retirées à la désinstallation.
+[Registry]
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Rustique"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\RustiqueURL"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: none; ValueName: "Rustique"; Flags: dontcreatekey uninsdeletevalue
+
 [Run]
 Filename: "{app}\rustique.exe"; Description: "{cm:LaunchProgram,Rustique}"; Flags: nowait postinstall skipifsilent
 

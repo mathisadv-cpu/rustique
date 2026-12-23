@@ -8,11 +8,13 @@ Un navigateur web léger pour Windows, écrit en Rust.
 
 ## Ce qu'il fait
 
+- Extensions des boutiques Chrome et Edge
+- Une page de paramètres complète : démarrage, recherche, apparence, confidentialité, autorisations des sites, téléchargements, proxy…
 - Onglets, favoris, suggestions tirées de l'historique, reprise des onglets au démarrage
-- Une seule barre pour les adresses et la recherche (DuckDuckGo)
+- Une seule barre pour les adresses et la recherche, avec le moteur de votre choix
 - Mises à jour automatiques
 - Thème clair ou sombre, selon Windows
-- Un seul fichier de 4 Mo, à installer ou à lancer directement
+- Un seul fichier de 5 Mo, à installer ou à lancer directement
 
 L'affichage des pages est confié à [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), le moteur Chromium déjà présent dans Windows 10 et 11. Rustique n'est donc pas un moteur de rendu : c'est tout ce qu'il y a autour, en Rust, avec [tao](https://github.com/tauri-apps/tao) et [wry](https://github.com/tauri-apps/wry).
 
@@ -35,6 +37,15 @@ Les fichiers ne sont pas signés : au premier lancement, Windows peut afficher u
 | `Ctrl+D` | Ajouter ou retirer un favori |
 | `Ctrl+F` | Chercher dans la page |
 | `F11` | Plein écran |
+| `F12` | Outils de développement |
+
+## Extensions
+
+Ouvrez la page d'une extension dans la [boutique Chrome](https://chromewebstore.google.com/) ou la [boutique Edge](https://microsoftedge.microsoft.com/addons/) : un bouton « Ajouter à Rustique » apparaît dans la barre d'outils. Rustique vérifie l'empreinte et la clé du fichier, affiche les autorisations demandées et attend votre accord. Les extensions se mettent ensuite à jour seules, sauf si elles demandent de nouvelles autorisations.
+
+uBlock Origin Lite et Dark Reader ont été essayées. WebView2 a des limites : les extensions qui gèrent les onglets, ou dont le bouton n'ouvre pas de fenêtre, peuvent ne pas marcher.
+
+La barre d'outils et les paramètres vivent dans un profil séparé, hors de portée des extensions.
 
 ## Mises à jour
 
@@ -42,7 +53,7 @@ Au démarrage puis toutes les six heures, Rustique demande à GitHub s'il existe
 
 ## Vos données
 
-Favoris, historique, cookies et cache restent dans `%LOCALAPPDATA%\Rustique`. Rustique n'envoie aucune statistique. WebView2 est un composant de Microsoft : sa protection SmartScreen, laissée active, peut vérifier des adresses auprès de Microsoft.
+Favoris, historique, cookies et cache restent dans `%LOCALAPPDATA%\Rustique`. Rustique n'envoie aucune statistique. WebView2 est un composant de Microsoft : sa protection SmartScreen, active par défaut, peut vérifier des adresses auprès de Microsoft. Elle se coupe dans les paramètres.
 
 ## Compiler
 
@@ -56,7 +67,7 @@ cargo run --release
 L'installateur se crée avec [Inno Setup 6](https://jrsoftware.org/isinfo.php), après la compilation :
 
 ```sh
-iscc /DVersion=0.1.1 installer\rustique.iss
+iscc /DVersion=0.2.0 installer\rustique.iss
 ```
 
 Pour publier une version, changez `version` dans `Cargo.toml`, puis poussez un tag du même numéro (`v0.2.0`) : GitHub Actions compile et crée la release.

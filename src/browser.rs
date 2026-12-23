@@ -1,17 +1,22 @@
 //! La fenêtre : barre d'outils, onglets et réactions aux messages.
 
+mod prefs;
+
 use crate::{
     Cmd, Msg, Proxy, TabEvent, address,
+    engine::{self, SitePermission},
+    extensions::{self, Extension},
+    settings::{Settings, Startup},
     store::{self, Data, Page},
-    tab::{self, Tab},
+    tab::{self, Shared, Tab},
     update,
 };
 use semver::Version;
 use serde_json::json;
-use std::borrow::Cow;
+use std::{borrow::Cow, rc::Rc, time::Instant};
 use tao::window::{Fullscreen, Window};
 use wry::{
-    NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     dpi::{LogicalPosition, LogicalSize},
     http::Response,
 };
@@ -19,17 +24,33 @@ use wry::{
 const UI: &str = "https://rustique-ui.local/";
 const BAR: f64 = 86.0;
 const MENU: f64 = 48.0;
-/// Les options par défaut de wry, sauf qu'on garde SmartScreen actif.
-const ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+const FAVORITES: f64 = 36.0;
+const QUESTION: f64 = 92.0;
+/// Profil de la barre d'outils et des paramètres : les extensions, propres à
+/// chaque profil, n'y ont pas accès et ne peuvent donc pas donner d'ordres.
+const PRIVILEGED: &str = "interface";
 
 pub struct Browser {
     // Les vues sont détruites avant la fenêtre qui les contient.
     tabs: Vec<Tab>,
+    popup: Option<(String, WebView, Instant)>,
     ui: WebView,
+    /// Vue cachée qui donne accès au profil web même sans page ouverte.
+    web: WebView,
     context: WebContext,
     window: Window,
     proxy: Proxy,
     data: Data,
+    shared: Rc<Shared>,
+    /// Options du moteur en vigueur depuis le lancement.
+    args: String,
+    default_agent: String,
+    default_downloads: String,
+    permissions: Vec<SitePermission>,
+    /// Extension qui attend l'accord de l'utilisateur.
+    question: Option<Extension>,
+    popup_closed: Option<(String, Instant)>,
+    synced: bool,
     active: usize,
     next_id: u32,
     closed: Vec<Page>,
@@ -47,33 +68,50 @@ pub struct Browser {
 impl Browser {
     pub fn new(window: Window, proxy: Proxy, open: Option<String>) -> Self {
         let mut context = WebContext::new(Some(store::dir().join("WebView2")));
-        let ipc = proxy.clone();
-        let ui = WebViewBuilder::new_with_web_context(&mut context)
-            .with_additional_browser_args(ARGS)
-            .with_https_scheme(true)
+        let settings = Settings::load().clean();
+        let args = settings.engine_args();
+        let ui = privileged(&mut context, &args, &proxy, "rustique-ui", UI, || include_str!("ui.html").into())
             .with_browser_accelerator_keys(false)
             .with_default_context_menus(false)
             .with_devtools(false)
-            .with_custom_protocol("rustique-ui".into(), |_, _| html(include_str!("ui.html").into()))
-            .with_navigation_handler(|url| url.starts_with(UI))
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_ipc_handler(move |req| {
-                if req.uri().to_string().starts_with(UI)
-                    && let Ok(cmd) = serde_json::from_str(req.body())
-                {
-                    let _ = ipc.send_event(Msg::Cmd(cmd));
-                }
-            })
             .with_url(UI)
             .build_as_child(&window)
             .expect("WebView2 est nécessaire : https://developer.microsoft.com/microsoft-edge/webview2/");
+        let web = web_view(&mut context, &args)
+            .with_url("about:blank")
+            .with_visible(false)
+            .with_bounds(rect(0.0, 0.0, 0.0))
+            .build_as_child(&window)
+            .expect("profil web");
         let _ = tab::watch_keys(&ui, true, &proxy);
 
         let mut data = Data::load();
-        let session = std::mem::take(&mut data.session);
+        let search = settings.search().to_string();
+        let session = match settings.startup {
+            Startup::Restore => std::mem::take(&mut data.session),
+            Startup::Home => vec![],
+            Startup::Pages => {
+                settings.startup_pages.split_whitespace().map(|p| Page::new("", &address::resolve(p, &search))).collect()
+            }
+        };
+        if settings.startup != Startup::Restore {
+            data.active = 0;
+        }
+        let shared = Rc::new(Shared::default());
+        shared.settings.replace(settings);
         let mut browser = Self {
             tabs: vec![],
+            popup: None,
+            default_agent: engine::user_agent(&web),
+            default_downloads: engine::default_downloads(&web),
             ui,
+            web,
+            shared,
+            args,
+            permissions: vec![],
+            question: None,
+            popup_closed: None,
+            synced: false,
             context,
             window,
             proxy,
@@ -91,15 +129,18 @@ impl Browser {
             restart: false,
             data,
         };
+        browser.apply_settings();
+        let _ = engine::list_extensions(&browser.web, &browser.proxy);
         for page in session {
             browser.push(page.title, page.url);
         }
         let mut index = browser.data.active;
         if let Some(arg) = open {
-            browser.push(String::new(), address::resolve(&arg));
+            browser.push(String::new(), address::resolve(&arg, &search));
             index = browser.tabs.len() - 1;
         } else if browser.tabs.is_empty() {
-            browser.push(String::new(), address::HOME.into());
+            let url = browser.homepage();
+            browser.push(String::new(), url);
         }
         browser.select(index.min(browser.tabs.len() - 1));
         browser
@@ -117,44 +158,63 @@ impl Browser {
 
     fn build(&mut self, index: usize) {
         let (id, url) = (self.tabs[index].id, self.tabs[index].url.clone());
-        let proxy = self.proxy.clone();
+        let internal = address::is_settings(&url);
         let bounds = self.page_bounds();
-        // La page d'accueil lit les favoris à jour sur le disque à chaque affichage.
-        let built = WebViewBuilder::new_with_web_context(&mut self.context)
-            .with_additional_browser_args(ARGS)
-            .with_https_scheme(true)
-            .with_hotkeys_zoom(true)
-            .with_devtools(true)
-            .with_custom_protocol("rustique-app".into(), |_, _| html(home(&Data::load().favorites).into()))
-            .with_new_window_req_handler(move |url, features| {
-                // Les vraies pop-up (connexion Google, paiement…) ont besoin de leur page d'origine.
-                if features.size.is_some() {
-                    return NewWindowResponse::Allow;
-                }
-                let _ = proxy.send_event(Msg::Open(url));
-                NewWindowResponse::Deny
+        let builder = if internal {
+            privileged(&mut self.context, &self.args, &self.proxy, "rustique-settings", address::SETTINGS, || {
+                include_str!("settings.html").into()
             })
-            .with_bounds(bounds)
-            .with_url(url)
-            .build_as_child(&self.window);
-        match built {
+            .with_devtools(false)
+        } else {
+            // La page d'accueil lit les favoris à jour sur le disque à chaque affichage.
+            web_view(&mut self.context, &self.args)
+                .with_custom_protocol("rustique-app".into(), |_, _| html(home(&Data::load(), &Settings::load()).into()))
+        };
+        // Sans adresse : la page ne part qu'une fois les réglages appliqués.
+        match builder.with_bounds(bounds).build_as_child(&self.window) {
             Ok(view) => {
-                let _ = tab::watch(&view, id, &self.proxy);
+                let settings = self.shared.settings.borrow();
+                if internal {
+                    let _ = engine::smart_screen(&view, settings.smart_screen);
+                } else {
+                    let _ = engine::apply_view(&view, &settings, &self.default_agent);
+                }
+                let _ = tab::watch(&view, id, &self.shared, &self.proxy);
+                drop(settings);
+                let _ = view.load_url(&url);
                 self.tabs[index].view = Some(view);
             }
             Err(e) => self.notice = format!("Impossible d'ouvrir l'onglet : {e}"),
         }
     }
 
+    /// Change la page d'un onglet. Les paramètres vivent dans une vue à part.
+    fn navigate(&mut self, index: usize, url: String) {
+        let tab = &mut self.tabs[index];
+        if address::is_settings(&tab.url) == address::is_settings(&url) {
+            tab.load(url);
+        } else {
+            *tab = Tab::new(tab.id, String::new(), url);
+            self.select(index);
+        }
+    }
+
+    fn homepage(&self) -> String {
+        let s = self.shared.settings.borrow();
+        address::resolve(&s.homepage, s.search())
+    }
+
     fn select(&mut self, index: usize) {
         self.set_fullscreen(false);
+        self.popup = None;
         self.active = index;
         if self.tabs[index].view.is_none() {
             self.build(index);
         }
+        let saver = self.shared.settings.borrow().memory_saver;
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
-                let _ = view.set_visible(i == index);
+                engine::set_shown(view, i == index, saver);
             }
         }
         self.layout();
@@ -166,10 +226,10 @@ impl Browser {
     fn close(&mut self, index: usize) {
         let tab = self.tabs.remove(index);
         if address::is_web(&tab.url) {
-            self.closed.push(Page { title: tab.title, url: tab.url });
+            self.closed.push(Page::new(&tab.title, &tab.url));
         }
         if self.tabs.is_empty() {
-            self.quit = true;
+            self.close_window();
             return;
         }
         if index < self.active {
@@ -189,7 +249,15 @@ impl Browser {
             Msg::Cmd(cmd) => self.command(cmd),
             Msg::Open(url) => self.open(url),
             Msg::Tab(id, event) => self.tab_event(id, event),
-            Msg::AutoUpdate => self.check_update(false),
+            Msg::AutoUpdate => {
+                let s = self.shared.settings.borrow().clone();
+                if s.auto_update {
+                    self.check_update(false);
+                }
+                if s.extension_update {
+                    self.update_extensions(false);
+                }
+            }
             Msg::Update { manual, result } => {
                 self.updating = false;
                 match result {
@@ -202,8 +270,9 @@ impl Browser {
                     Err(e) if manual => self.notice = format!("Mise à jour : {e}."),
                     _ => {}
                 }
-                self.render();
+                self.refresh();
             }
+            other => self.prefs_message(other),
         }
     }
 
@@ -216,7 +285,10 @@ impl Browser {
                 self.render();
                 self.focus_default();
             }
-            Cmd::New => self.open(address::HOME.into()),
+            Cmd::New => {
+                let s = self.shared.settings.borrow().clone();
+                self.open(address::resolve(&s.new_tab, s.search()));
+            }
             Cmd::Close { id } => {
                 if let Some(i) = position(&self.tabs, id) {
                     self.close(i);
@@ -240,24 +312,26 @@ impl Browser {
             Cmd::Index { n } if n < count => self.select(n),
             Cmd::Index { .. } => {}
             Cmd::Go { text } => {
-                tab.load(address::resolve(&text));
+                let url = address::resolve(&text, self.shared.settings.borrow().search());
+                self.navigate(self.active, url);
                 self.focus_page();
             }
             Cmd::Suggest { text } => {
-                let list = json!(self.data.suggest(&text));
+                let on = self.shared.settings.borrow().suggestions;
+                let list = json!(if on { self.data.suggest(&text) } else { vec![] });
                 let _ = self.ui.evaluate_script(&format!("suggest({list})"));
             }
-            Cmd::Home => tab.load(address::HOME.into()),
+            Cmd::Home => self.navigate(self.active, self.homepage()),
             Cmd::Back => drop(tab.view.as_ref().map(|v| v.go_back())),
             Cmd::Forward => drop(tab.view.as_ref().map(|v| v.go_forward())),
             Cmd::Reload => drop(tab.view.as_ref().map(|v| v.reload())),
             Cmd::Stop => tab.stop(),
             Cmd::Favorite => {
                 if address::is_web(&tab.url) {
-                    let page = Page { title: tab::label(tab).into(), url: tab.url.clone() };
+                    let page = Page::new(tab::label(tab), &tab.url);
                     self.data.toggle_favorite(page);
                     self.save();
-                    self.render();
+                    self.refresh();
                 }
             }
             Cmd::FocusAddress => self.focus_address(),
@@ -270,21 +344,12 @@ impl Browser {
                 self.layout();
                 self.render();
             }
-            Cmd::ClearData => {
-                self.data.history.clear();
-                self.closed.clear();
-                self.notice = match self.ui.clear_all_browsing_data() {
-                    Ok(()) => "Historique, cookies et cache effacés.".into(),
-                    Err(e) => format!("Effacement incomplet : {e}"),
-                };
-                self.save();
-                self.render();
-            }
             Cmd::CheckUpdate => self.check_update(true),
             Cmd::Restart => {
                 self.restart = true;
                 self.quit = true;
             }
+            other => self.prefs_command(other),
         }
     }
 
@@ -302,13 +367,33 @@ impl Browser {
             }
             TabEvent::Icon(icon) => tab.icon = icon,
             TabEvent::History { back, forward } => (tab.back, tab.forward) = (back, forward),
-            TabEvent::Loading(on) => {
-                tab.loading = on;
-                if !on && address::is_web(&tab.url) {
-                    self.data.visit(Page { title: tab::label(tab).into(), url: tab.url.clone() });
+            TabEvent::Loading(on) => tab.loading = on,
+            TabEvent::Loaded(ok) => {
+                tab.loading = false;
+                let upgraded = tab.upgrading.take();
+                if let (false, Some(host)) = (ok, upgraded) {
+                    // Pas de version HTTPS : on revient à l'adresse demandée.
+                    let plain = tab.url.replacen("https://", "http://", 1);
+                    self.shared.no_https.borrow_mut().insert(host);
+                    tab.load(plain);
+                } else if address::is_web(&tab.url) && self.shared.settings.borrow().history {
+                    self.data.visit(Page { at: store::now(), ..Page::new(tab::label(tab), &tab.url) });
                     self.dirty = true;
                 }
             }
+            TabEvent::Insecure(url) => {
+                let Some(host) = address::insecure_host(&url).map(String::from) else { return };
+                if tab.upgrading.as_ref() == Some(&host) {
+                    // Le site renvoie lui-même vers HTTP : insister tournerait en rond.
+                    self.shared.no_https.borrow_mut().insert(host);
+                    tab.upgrading = None;
+                    tab.load(url);
+                } else {
+                    tab.upgrading = Some(host);
+                    tab.load(url.replacen("http://", "https://", 1));
+                }
+            }
+            TabEvent::Close => return self.close(index),
             TabEvent::Fullscreen(on) => {
                 if index == self.active {
                     self.set_fullscreen(on);
@@ -326,7 +411,7 @@ impl Browser {
         self.updating = true;
         if manual {
             self.notice = "Recherche d'une mise à jour…".into();
-            self.render();
+            self.refresh();
         }
         let (proxy, installed) = (self.proxy.clone(), self.installed.clone());
         std::thread::spawn(move || {
@@ -363,11 +448,15 @@ impl Browser {
     }
 
     fn bar_height(&self) -> f64 {
-        match (self.fullscreen, self.menu) {
-            (true, _) => 0.0,
-            (_, true) => BAR + MENU,
-            _ => BAR,
+        if self.fullscreen {
+            return 0.0;
         }
+        let favorites = self.shared.settings.borrow().favorites_bar;
+        [(true, BAR), (favorites, FAVORITES), (self.menu, MENU), (self.question.is_some(), QUESTION)]
+            .iter()
+            .filter(|(shown, _)| *shown)
+            .map(|(_, height)| height)
+            .sum()
     }
 
     fn window_size(&self) -> LogicalSize<f64> {
@@ -401,10 +490,34 @@ impl Browser {
             .iter()
             .map(|t| json!({ "id": t.id, "title": tab::label(t), "icon": t.icon, "loading": t.loading }))
             .collect();
+        let settings = self.shared.settings.borrow();
+        let buttons: Vec<_> = self
+            .data
+            .extensions
+            .iter()
+            .filter(|e| e.enabled && e.popup.is_some())
+            .map(|e| json!({ "id": e.id, "name": e.name, "icon": e.icon }))
+            .collect();
+        let question = self.question.as_ref().map(|e| {
+            json!({
+                "name": e.name,
+                "icon": e.icon,
+                "known": self.data.extensions.iter().any(|x| x.id == e.id),
+                "permissions": extensions::describe(&e.permissions),
+            })
+        });
+        let shop = extensions::shop_page(&active.url)
+            .is_some_and(|(_, id)| !self.data.extensions.iter().any(|e| e.id == id));
         let state = json!({
+            "extensions": buttons,
+            "question": question,
+            "shop": shop,
+            "homeButton": settings.home_button,
+            "favorites": if settings.favorites_bar { &self.data.favorites[..] } else { &[] },
+            "favoritesBar": settings.favorites_bar,
             "tabs": tabs,
             "active": active.id,
-            "url": if active.url.starts_with(address::HOME) { "" } else { &active.url },
+            "url": address::display(&active.url),
             "back": active.back,
             "forward": active.forward,
             "loading": active.loading,
@@ -420,7 +533,7 @@ impl Browser {
 
     pub fn save(&mut self) {
         self.data.session =
-            self.tabs.iter().map(|t| Page { title: t.title.clone(), url: t.url.clone() }).collect();
+            self.tabs.iter().map(|t| Page::new(&t.title, &t.url)).collect();
         self.data.active = self.active;
         self.dirty = self.data.save().is_err();
     }
@@ -428,6 +541,42 @@ impl Browser {
 
 fn rect(top: f64, width: f64, height: f64) -> Rect {
     Rect { position: LogicalPosition::new(0.0, top).into(), size: LogicalSize::new(width, height).into() }
+}
+
+/// Vue ordinaire : profil par défaut, extensions actives, aucun pouvoir sur le navigateur.
+fn web_view<'a>(context: &'a mut WebContext, args: &str) -> WebViewBuilder<'a> {
+    WebViewBuilder::new_with_web_context(context)
+        .with_additional_browser_args(args)
+        .with_browser_extensions_enabled(true)
+        .with_https_scheme(true)
+        .with_hotkeys_zoom(true)
+        .with_devtools(true)
+}
+
+/// Vue de l'interface : elle seule envoie des commandes, et elle ne peut afficher que sa page.
+fn privileged<'a>(
+    context: &'a mut WebContext,
+    args: &str,
+    proxy: &Proxy,
+    scheme: &str,
+    origin: &'static str,
+    page: fn() -> Cow<'static, str>,
+) -> WebViewBuilder<'a> {
+    let ipc = proxy.clone();
+    WebViewBuilder::new_with_web_context(context)
+        .with_additional_browser_args(args)
+        .with_browser_extensions_enabled(true)
+        .with_profile_name(PRIVILEGED)
+        .with_https_scheme(true)
+        .with_custom_protocol(scheme.into(), move |_, _| html(page()))
+        .with_navigation_handler(move |url| url.starts_with(origin))
+        .with_ipc_handler(move |req| {
+            if req.uri().to_string().starts_with(origin)
+                && let Ok(cmd) = serde_json::from_str(req.body())
+            {
+                let _ = ipc.send_event(Msg::Cmd(cmd));
+            }
+        })
 }
 
 fn html(body: Cow<'static, str>) -> Response<Cow<'static, [u8]>> {
@@ -447,8 +596,9 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn home(favorites: &[Page]) -> String {
-    let links: String = favorites
+fn home(data: &Data, settings: &Settings) -> String {
+    let links: String = data
+        .favorites
         .iter()
         .filter(|p| address::is_web(&p.url))
         .map(|p| {
@@ -466,7 +616,7 @@ fn home(favorites: &[Page]) -> String {
     } else {
         format!("<nav>{links}</nav>")
     };
-    include_str!("home.html").replace("{{favorites}}", &body)
+    include_str!("home.html").replace("{{search}}", &escape(settings.search())).replace("{{favorites}}", &body)
 }
 
 #[cfg(test)]
@@ -475,10 +625,9 @@ mod tests {
 
     #[test]
     fn home_escapes_favorites() {
-        let page = home(&[
-            Page { title: "<script>x</script>".into(), url: "https://a.fr/\"onclick=".into() },
-            Page { title: "local".into(), url: "file:///C:/x".into() },
-        ]);
+        let favorites =
+            vec![Page::new("<script>x</script>", "https://a.fr/\"onclick="), Page::new("local", "file:///C:/x")];
+        let page = home(&Data { favorites, ..Default::default() }, &Settings::default());
         assert!(!page.contains("<script>x"));
         assert!(!page.contains("/\"onclick"));
         assert!(!page.contains("file:///"));

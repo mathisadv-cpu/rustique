@@ -17,5 +17,6 @@ a *{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}a sp
 p{margin-top:28px}
 </style>
 <main><h1>Rustique</h1>
-<form action="https://duckduckgo.com/"><input name="q" placeholder="Rechercher avec DuckDuckGo" aria-label="Recherche" required autocomplete="off"><button>Chercher</button></form>
-{{favorites}}</main></html>
+<form data-search="{{search}}"><input name="q" placeholder="Rechercher sur le Web" aria-label="Recherche" required autocomplete="off"><button>Chercher</button></form>
+{{favorites}}</main>
+<script>document.querySelector('form').onsubmit=e=>{e.preventDefault();location.href=e.target.dataset.search.replaceAll('%s',encodeURIComponent(e.target.q.value))}</script></html>
