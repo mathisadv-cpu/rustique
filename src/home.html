@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Nouvel onglet</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#2c7a72,#102523);--field:light-dark(#fff,#1d3a37);--ink:light-dark(#17302d,#e3efec);--rust:#b0421f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100vh;background:var(--bg);color:#fff;font:16px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif;padding:16vh 24px 48px}
+main{max-width:760px;margin:auto}
+h1{margin:0 0 24px;font:700 56px/1 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:-.03em}
+form{display:flex;background:var(--field);border-radius:14px;padding:6px}
+input{flex:1;border:0;outline:0;background:none;color:var(--ink);font:inherit;font-size:18px;padding:10px 16px}
+form:focus-within{outline:3px solid #f3b08f}
+button{border:0;border-radius:10px;background:var(--rust);color:#fff;font:600 16px "Segoe UI",sans-serif;padding:0 22px}
+nav{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-top:32px}
+a{display:block;padding:14px 16px;border-radius:12px;background:#ffffff1f;color:#fff;text-decoration:none}
+a:hover,a:focus-visible{background:#ffffff38}
+a *{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}a span{font-size:14px;opacity:.85}
+p{margin-top:28px}
+</style>
+<main><h1>Rustique</h1>
+<form action="https://duckduckgo.com/"><input name="q" placeholder="Rechercher avec DuckDuckGo" aria-label="Recherche" required autocomplete="off"><button>Chercher</button></form>
+{{favorites}}</main></html>

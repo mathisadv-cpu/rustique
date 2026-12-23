@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="fr"><meta charset="utf-8"><title>Rustique</title>
+<style>
+:root{color-scheme:light dark;--back:light-dark(#c9dad6,#142423);--front:light-dark(#f5f8f7,#213634);--field:light-dark(#fff,#142423);--ink:light-dark(#17302d,#e3efec);--soft:light-dark(#4b6662,#9db8b3);--hover:light-dark(#0f4f4818,#ffffff1c);--rust:light-dark(#b0421f,#f08a5d)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;height:100vh;overflow:hidden;background:var(--front);color:var(--ink);font:13px "Segoe UI Variable Text","Segoe UI",sans-serif;user-select:none}
+button{border:0;background:none;color:inherit;font:inherit;border-radius:7px;cursor:default}
+button:hover:not(:disabled){background:var(--hover)}button:disabled{opacity:.32}
+:focus-visible{outline:2px solid var(--rust);outline-offset:-2px}
+#strip{display:flex;align-items:end;height:40px;padding:6px 8px 0;background:var(--back)}
+#tabs{display:flex;overflow:hidden}
+.tab{display:flex;align-items:center;gap:8px;flex:0 1 220px;height:34px;padding:0 5px 0 12px;border-radius:9px 9px 0 0;color:var(--soft)}
+.tab:hover{background:var(--hover)}.tab.on{background:var(--front);color:var(--ink);flex-shrink:.4}
+.tab img,.tab i{flex:none;width:16px;height:16px}
+.tab i{border-radius:50%;border:2px solid var(--soft);opacity:.5}
+.tab.load i{border-top-color:var(--rust);opacity:1;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+.tab span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tab button{flex:none;width:22px;height:22px;padding:0}
+#bar{display:flex;align-items:center;gap:4px;height:46px;padding:0 8px}
+#bar button,#new{flex:none;width:34px;height:32px;padding:0;display:grid;place-items:center}
+#new{margin-left:2px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+form{flex:1;margin:0 4px}
+input{width:100%;height:34px;padding:0 14px;border:1px solid var(--hover);border-radius:10px;background:var(--field);color:var(--ink);font:14px "Segoe UI Variable Text","Segoe UI",sans-serif;user-select:text}
+input::-webkit-calendar-picker-indicator{display:none!important}
+#fav.on{color:var(--rust)}#fav.on svg{fill:currentColor}
+#bar #restart{display:none;width:auto;padding:0 12px;background:var(--rust);color:light-dark(#fff,#2a1006);font-weight:600}
+.ready #bar #restart{display:block}
+#menu{display:flex;align-items:center;gap:6px;height:48px;padding:0 10px 4px;white-space:nowrap}
+#menu button{height:32px;padding:0 12px;background:var(--hover)}
+#notice{flex:1;text-align:right;overflow:hidden;text-overflow:ellipsis;color:var(--soft)}
+@media(prefers-reduced-motion:reduce){.tab.load i{animation:none}}
+</style>
+<div id="strip"><div id="tabs"></div><button id="new" title="Nouvel onglet (Ctrl+T)" aria-label="Nouvel onglet"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
+<div id="bar">
+<button id="back" title="Page précédente" aria-label="Page précédente"><svg viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></svg></button>
+<button id="forward" title="Page suivante" aria-label="Page suivante"><svg viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+<button id="reload" title="Actualiser" aria-label="Actualiser"><svg viewBox="0 0 24 24"><path id="rpath"/></svg></button>
+<button id="home" title="Accueil" aria-label="Accueil"><svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5M6.5 10v9h11v-9"/></svg></button>
+<form><input id="addr" list="sugg" placeholder="Rechercher ou saisir une adresse" aria-label="Adresse" autocomplete="off" spellcheck="false"><datalist id="sugg"></datalist></form>
+<button id="fav" title="Favori (Ctrl+D)" aria-label="Favori"><svg viewBox="0 0 24 24"><path d="m12 4 2.5 5.200 5.700.8-4.100 4 1 5.700-5.100-2.700-5.100 2.700 1-5.700-4.100-4 5.700-.8z"/></svg></button>
+<button id="restart" title="Redémarrer pour utiliser la nouvelle version">Redémarrer</button>
+<button id="more" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
+</div>
+<div id="menu"><button id="clear">Effacer les données de navigation</button><button id="check">Rechercher une mise à jour</button><span id="notice" role="status"></span></div>
+<script>
+const $=id=>document.getElementById(id),addr=$('addr')
+const send=(cmd,more)=>window.ipc.postMessage(JSON.stringify({cmd,...more}))
+let state={},typing=false
+const el=(tag,props,...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
+function tabNode(t){
+  const icon=!t.loading&&/^(https?|data):/.test(t.icon)?el('img',{src:t.icon,alt:'',onerror(){this.replaceWith(el('i'))}}):el('i')
+  const x=el('button',{textContent:'✕',title:'Fermer (Ctrl+W)',onclick:e=>{e.stopPropagation();send('close',{id:t.id})}})
+  x.setAttribute('aria-label','Fermer '+t.title)
+  return el('div',{className:'tab'+(t.id===state.active?' on':'')+(t.loading?' load':''),title:t.title,
+    onmousedown:e=>{if(e.button===0&&!e.target.closest('button'))send('select',{id:t.id});if(e.button===1)e.preventDefault()},
+    onauxclick:e=>{if(e.button===1)send('close',{id:t.id})}},icon,el('span',{textContent:t.title}),x)
+}
+function render(s){
+  const old=state;state=s
+  if(JSON.stringify([old.tabs,old.active])!==JSON.stringify([s.tabs,s.active]))$('tabs').replaceChildren(...s.tabs.map(tabNode))
+  if(old.active!==s.active)typing=false
+  if(!typing&&addr.value!==s.url)addr.value=s.url
+  $('back').disabled=!s.back;$('forward').disabled=!s.forward
+  $('rpath').setAttribute('d',s.loading?'M6 6l12 12M18 6 6 18':'M19 12a7 7 0 1 1-2-5l2 2m0-5v5h-5')
+  $('reload').title=s.loading?'Arrêter':'Actualiser'
+  $('fav').classList.toggle('on',s.favorite);$('fav').disabled=!s.canFavorite
+  document.body.classList.toggle('ready',s.updateReady)
+  $('notice').textContent=s.notice||'Rustique '+s.version
+}
+function focusAddress(){addr.focus();addr.select()}
+function suggest(list){$('sugg').replaceChildren(...list.map(p=>el('option',{value:p.url,label:p.title})))}
+for(const [id,cmd] of [['new','new'],['back','back'],['forward','forward'],['home','home'],['fav','favorite'],['restart','restart'],['check','checkUpdate']])$(id).onclick=()=>send(cmd)
+$('reload').onclick=()=>send(state.loading?'stop':'reload')
+$('more').onclick=()=>send('menu',{open:!state.menu})
+$('clear').onclick=()=>{if(confirm("Effacer l'historique, les cookies et le cache ? Vous serez déconnecté des sites. Vos favoris sont gardés."))send('clearData')}
+addr.oninput=()=>{typing=true;send('suggest',{text:addr.value})}
+addr.onfocus=()=>addr.select()
+addr.onblur=()=>{typing=false;addr.value=state.url||''}
+addr.onkeydown=e=>{if(e.key==='Escape'){typing=false;addr.value=state.url||'';addr.select()}}
+document.querySelector('form').onsubmit=e=>{e.preventDefault();const text=addr.value;typing=false;state.url=text;send('go',{text})}
+document.ondragover=document.ondrop=e=>e.preventDefault()
+send('ready')
+</script></html>

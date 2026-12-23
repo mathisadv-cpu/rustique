@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rustique, navigateur web en Rust</title>
+<meta name="description" content="Rustique est un navigateur web léger pour Windows, écrit en Rust : un seul fichier de 4 Mo, qui se met à jour tout seul.">
+<meta property="og:title" content="Rustique">
+<meta property="og:description" content="Un navigateur web léger pour Windows, écrit en Rust.">
+<meta property="og:image" content="https://mathisadv-cpu.github.io/rustique/window.png">
+<link rel="icon" href="icon.png">
+<style>
+:root{color-scheme:light dark;--top:light-dark(#2c7a72,#1a4641);--bg:light-dark(#fff,#102523);--ink:light-dark(#17302d,#e3efec);--line:light-dark(#c9dad6,#2c4a46);--rust:#b0421f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+header,section,footer{padding-inline:max(20px,calc(50vw - 560px))}
+header{background:linear-gradient(var(--top) calc(100% - 140px),var(--bg) 0);color:#fff;padding-top:24px}
+.nav{display:flex;align-items:center;gap:12px;font-weight:600}
+.nav img{width:36px}.nav a{margin-left:auto;color:#fff}
+h1{margin:72px 0 16px;max-width:20ch;font:700 clamp(38px,6vw,68px)/1.04 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;letter-spacing:-.03em;text-wrap:balance}
+header p{max-width:56ch;margin:0 0 28px;font-size:19px}
+.get{display:inline-block;padding:14px 24px;border-radius:12px;background:var(--rust);color:#fff;font-weight:600;text-decoration:none}
+.get:hover{background:#96361a}
+.note{margin-left:16px;display:inline-block}
+.shot{display:block;width:100%;height:auto;margin-top:56px;border-radius:12px;box-shadow:0 24px 60px #06201d66}
+a:focus-visible{outline:3px solid #f3b08f;outline-offset:3px}
+section{padding-block:72px 0}
+h2{margin:0 0 20px;font:700 32px/1.15 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;letter-spacing:-.02em}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:32px 48px}
+h3{margin:0 0 6px;font-size:19px}.cols p{margin:0}
+dl{display:grid;grid-template-columns:auto 1fr;margin:0;max-width:720px}
+dt,dd{margin:0;padding:11px 0;border-top:1px solid var(--line)}dt{padding-right:32px}
+kbd{font:600 15px "Segoe UI",system-ui,sans-serif}
+section p{max-width:68ch}
+section a,footer a{color:light-dark(#9a3617,#f3a07c)}
+footer{padding-block:72px 48px}
+@media(max-width:600px){h1{margin-top:48px}.note{display:block;margin:14px 0 0}.shot{margin-top:36px;border-radius:7px}dt{padding-right:18px}}
+</style>
+</head>
+<body>
+<header>
+<div class="nav"><img src="icon.png" alt="">Rustique<a href="https://github.com/mathisadv-cpu/rustique">Code source</a></div>
+<h1>Un navigateur simple, écrit en Rust</h1>
+<p>Des onglets, des favoris, une barre d'adresse qui sait chercher. Tout tient dans un fichier de 4 Mo pour Windows 10 et 11.</p>
+<a class="get" href="https://github.com/mathisadv-cpu/rustique/releases/latest/download/rustique.exe">Télécharger pour Windows</a><span class="note">Gratuit et open source</span>
+<img class="shot" src="window.png" width="1200" height="800" alt="La fenêtre de Rustique, avec deux onglets ouverts et le site de Rust affiché">
+</header>
+<main>
+<section><h2>Ce qui change au quotidien</h2><div class="cols">
+<div><h3>Il se met à jour seul</h3><p>Les nouvelles versions sont téléchargées depuis GitHub, vérifiées, puis installées. Il reste à redémarrer quand vous voulez.</p></div>
+<div><h3>Il reprend où vous étiez</h3><p>Vos onglets reviennent au démarrage. Chacun ne se charge que lorsque vous l'ouvrez.</p></div>
+<div><h3>Il garde vos données chez vous</h3><p>Favoris et historique restent sur votre PC, et un bouton efface vos traces. Rustique n'envoie aucune statistique.</p></div>
+</div></section>
+<section><h2>Au clavier</h2><dl>
+<dt><kbd>Ctrl+T</kbd></dt><dd>Ouvrir un onglet</dd>
+<dt><kbd>Ctrl+W</kbd></dt><dd>Fermer l'onglet</dd>
+<dt><kbd>Ctrl+Maj+T</kbd></dt><dd>Rouvrir le dernier onglet fermé</dd>
+<dt><kbd>Ctrl+L</kbd></dt><dd>Aller à la barre d'adresse</dd>
+<dt><kbd>Ctrl+D</kbd></dt><dd>Ajouter aux favoris</dd>
+<dt><kbd>F11</kbd></dt><dd>Plein écran</dd>
+</dl></section>
+<section><h2>Bon à savoir</h2>
+<p>Rustique affiche les pages avec WebView2, le moteur Chromium fourni avec Windows. Les sites s'y comportent donc comme dans Edge ou Chrome.</p>
+<p>L'exécutable n'est pas signé : Windows peut afficher un avertissement au premier lancement. Le <a href="https://github.com/mathisadv-cpu/rustique">code est public</a>, et vous pouvez le compiler vous-même.</p></section>
+</main>
+<footer><a href="https://github.com/mathisadv-cpu/rustique">GitHub</a> · <a href="https://github.com/mathisadv-cpu/rustique/issues">Signaler un problème</a> · Licence MIT</footer>
+</body></html>
