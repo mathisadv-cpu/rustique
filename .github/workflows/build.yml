@@ -28,8 +28,13 @@ jobs:
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: cargo build --locked --release
+      - name: Installateur
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$($env:GITHUB_REF_NAME.TrimStart('v'))" installer\rustique.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Publier
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/release/rustique.exe --title "Rustique ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" target/release/rustique.exe target/installer/rustique-setup.exe --title "Rustique ${GITHUB_REF_NAME#v}" --generate-notes

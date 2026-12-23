@@ -2,7 +2,7 @@
 
 Un navigateur web léger pour Windows, écrit en Rust.
 
-**[Télécharger rustique.exe](https://github.com/mathisadv-cpu/rustique/releases/latest/download/rustique.exe)** · [Page du projet](https://mathisadv-cpu.github.io/rustique/)
+**[Télécharger l'installateur](https://github.com/mathisadv-cpu/rustique/releases/latest/download/rustique-setup.exe)** · [Version portable](https://github.com/mathisadv-cpu/rustique/releases/latest/download/rustique.exe) · [Page du projet](https://mathisadv-cpu.github.io/rustique/)
 
 ![La fenêtre de Rustique](docs/window.png)
 
@@ -12,13 +12,17 @@ Un navigateur web léger pour Windows, écrit en Rust.
 - Une seule barre pour les adresses et la recherche (DuckDuckGo)
 - Mises à jour automatiques
 - Thème clair ou sombre, selon Windows
-- Un seul fichier de 4 Mo, sans installation
+- Un seul fichier de 4 Mo, à installer ou à lancer directement
 
 L'affichage des pages est confié à [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), le moteur Chromium déjà présent dans Windows 10 et 11. Rustique n'est donc pas un moteur de rendu : c'est tout ce qu'il y a autour, en Rust, avec [tao](https://github.com/tauri-apps/tao) et [wry](https://github.com/tauri-apps/wry).
 
 ## Installation
 
-Téléchargez `rustique.exe`, rangez-le dans un dossier à vous et lancez-le. L'exécutable n'est pas signé : au premier lancement, Windows peut afficher un avertissement SmartScreen.
+Lancez `rustique-setup.exe` : il installe Rustique pour votre compte, sans droits administrateur, avec un raccourci dans le menu Démarrer. La désinstallation se fait depuis les Paramètres de Windows et vous laisse choisir de garder ou non vos données.
+
+Sans installation, téléchargez `rustique.exe`, rangez-le dans un dossier à vous et lancez-le.
+
+Les fichiers ne sont pas signés : au premier lancement, Windows peut afficher un avertissement SmartScreen.
 
 ## Raccourcis
 
@@ -47,6 +51,12 @@ Il faut [Rust](https://rustup.rs) et les outils de compilation C++ de Visual Stu
 ```sh
 cargo test
 cargo run --release
+```
+
+L'installateur se crée avec [Inno Setup 6](https://jrsoftware.org/isinfo.php), après la compilation :
+
+```sh
+iscc /DVersion=0.1.1 installer\rustique.iss
 ```
 
 Pour publier une version, changez `version` dans `Cargo.toml`, puis poussez un tag du même numéro (`v0.2.0`) : GitHub Actions compile et crée la release.
