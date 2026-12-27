@@ -1,6 +1,7 @@
 //! La fenêtre : barre d'outils, onglets et réactions aux messages.
 
 mod prefs;
+mod sleep;
 
 use crate::{
     Cmd, Msg, Proxy, TabEvent, address,
@@ -15,8 +16,9 @@ use semver::Version;
 use serde_json::json;
 use std::{borrow::Cow, rc::Rc, time::Instant};
 use tao::window::{Fullscreen, Window};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use wry::{
-    Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
     dpi::{LogicalPosition, LogicalSize},
     http::Response,
 };
@@ -35,8 +37,8 @@ pub struct Browser {
     tabs: Vec<Tab>,
     popup: Option<(String, WebView, Instant)>,
     ui: WebView,
-    /// Vue cachée qui donne accès au profil web même sans page ouverte.
-    web: WebView,
+    /// Vue cachée et provisoire, quand aucun onglet ne donne accès au profil web.
+    keeper: Option<(WebView, Instant)>,
     context: WebContext,
     window: Window,
     proxy: Proxy,
@@ -56,6 +58,7 @@ pub struct Browser {
     closed: Vec<Page>,
     menu: bool,
     fullscreen: bool,
+    minimized: bool,
     installed: Version,
     updating: bool,
     update_ready: bool,
@@ -77,12 +80,6 @@ impl Browser {
             .with_url(UI)
             .build_as_child(&window)
             .expect("WebView2 est nécessaire : https://developer.microsoft.com/microsoft-edge/webview2/");
-        let web = web_view(&mut context, &args)
-            .with_url("about:blank")
-            .with_visible(false)
-            .with_bounds(rect(0.0, 0.0, 0.0))
-            .build_as_child(&window)
-            .expect("profil web");
         let _ = tab::watch_keys(&ui, true, &proxy);
 
         let mut data = Data::load();
@@ -102,10 +99,10 @@ impl Browser {
         let mut browser = Self {
             tabs: vec![],
             popup: None,
-            default_agent: engine::user_agent(&web),
-            default_downloads: engine::default_downloads(&web),
+            default_agent: String::new(),
+            default_downloads: String::new(),
             ui,
-            web,
+            keeper: None,
             shared,
             args,
             permissions: vec![],
@@ -120,6 +117,7 @@ impl Browser {
             closed: vec![],
             menu: false,
             fullscreen: false,
+            minimized: false,
             installed: Version::parse(update::CURRENT).expect("version du paquet"),
             updating: false,
             update_ready: false,
@@ -129,8 +127,7 @@ impl Browser {
             restart: false,
             data,
         };
-        browser.apply_settings();
-        let _ = engine::list_extensions(&browser.web, &browser.proxy);
+        browser.apply_interface();
         for page in session {
             browser.push(page.title, page.url);
         }
@@ -173,6 +170,9 @@ impl Browser {
         // Sans adresse : la page ne part qu'une fois les réglages appliqués.
         match builder.with_bounds(bounds).build_as_child(&self.window) {
             Ok(view) => {
+                if !internal {
+                    self.prepare(&view.webview());
+                }
                 let settings = self.shared.settings.borrow();
                 if internal {
                     let _ = engine::smart_screen(&view, settings.smart_screen);
@@ -181,8 +181,14 @@ impl Browser {
                 }
                 let _ = tab::watch(&view, id, &self.shared, &self.proxy);
                 drop(settings);
-                let _ = view.load_url(&url);
-                self.tabs[index].view = Some(view);
+                let tab = &mut self.tabs[index];
+                match tab.asleep.as_ref().and_then(tab::Asleep::script) {
+                    Some(script) => {
+                        let _ = engine::load_with(&view.webview(), &script, &url, &tab.restore_script);
+                    }
+                    None => drop(view.load_url(&url)),
+                }
+                tab.view = Some(view);
             }
             Err(e) => self.notice = format!("Impossible d'ouvrir l'onglet : {e}"),
         }
@@ -211,12 +217,7 @@ impl Browser {
         if self.tabs[index].view.is_none() {
             self.build(index);
         }
-        let saver = self.shared.settings.borrow().memory_saver;
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(view) = &tab.view {
-                engine::set_shown(view, i == index, saver);
-            }
-        }
+        self.show_only(index);
         self.layout();
         self.focus_default();
         self.dirty = true;
@@ -225,6 +226,7 @@ impl Browser {
 
     fn close(&mut self, index: usize) {
         let tab = self.tabs.remove(index);
+        self.shared.forget(tab.id);
         if address::is_web(&tab.url) {
             self.closed.push(Page::new(&tab.title, &tab.url));
         }
@@ -322,8 +324,8 @@ impl Browser {
                 let _ = self.ui.evaluate_script(&format!("suggest({list})"));
             }
             Cmd::Home => self.navigate(self.active, self.homepage()),
-            Cmd::Back => drop(tab.view.as_ref().map(|v| v.go_back())),
-            Cmd::Forward => drop(tab.view.as_ref().map(|v| v.go_forward())),
+            Cmd::Back => self.go_back(),
+            Cmd::Forward => self.go_forward(),
             Cmd::Reload => drop(tab.view.as_ref().map(|v| v.reload())),
             Cmd::Stop => tab.stop(),
             Cmd::Favorite => {
@@ -357,7 +359,15 @@ impl Browser {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return };
         let tab = &mut self.tabs[index];
         match event {
+            TabEvent::Probed(probe) => return self.probed(index, probe),
+            TabEvent::Visited(probe, history) => return self.fall_asleep(index, probe, &history),
+            TabEvent::Rewind(history) => return self.rewind(index, &history),
             TabEvent::Url(url) => {
+                let ahead = tab.view.as_ref().is_some_and(|v| v.can_go_forward().unwrap_or(false));
+                // Une nouvelle page efface les « suivantes », sauf si l'on y va justement.
+                if url != tab.url && !std::mem::take(&mut tab.moving) && tab.asleep.is_none() && !ahead {
+                    tab.future.clear();
+                }
                 tab.url = url;
                 self.dirty = true;
             }
@@ -370,13 +380,21 @@ impl Browser {
             TabEvent::Loading(on) => tab.loading = on,
             TabEvent::Loaded(ok) => {
                 tab.loading = false;
+                tab.moving = false;
                 let upgraded = tab.upgrading.take();
+                let asleep = tab.asleep.take();
+                if let Some(view) = &tab.view {
+                    engine::remove_script(&view.webview(), &tab.restore_script);
+                    if let Some(asleep) = &asleep {
+                        let _ = view.evaluate_script(&asleep.scroll());
+                    }
+                }
                 if let (false, Some(host)) = (ok, upgraded) {
                     // Pas de version HTTPS : on revient à l'adresse demandée.
                     let plain = tab.url.replacen("https://", "http://", 1);
                     self.shared.no_https.borrow_mut().insert(host);
                     tab.load(plain);
-                } else if address::is_web(&tab.url) && self.shared.settings.borrow().history {
+                } else if asleep.is_none() && address::is_web(&tab.url) && self.shared.settings.borrow().history {
                     self.data.visit(Page { at: store::now(), ..Page::new(tab::label(tab), &tab.url) });
                     self.dirty = true;
                 }
@@ -470,9 +488,11 @@ impl Browser {
         rect(top, size.width, (size.height - top).max(0.0))
     }
 
-    pub fn layout(&self) {
+    pub fn layout(&mut self) {
         // Fenêtre réduite : rien à placer.
-        if self.window.inner_size().width == 0 {
+        let hidden = self.window.inner_size().width == 0;
+        self.set_minimized(hidden);
+        if hidden {
             return;
         }
         let _ = self.ui.set_visible(!self.fullscreen);
@@ -488,7 +508,7 @@ impl Browser {
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .map(|t| json!({ "id": t.id, "title": tab::label(t), "icon": t.icon, "loading": t.loading }))
+            .map(|t| json!({ "id": t.id, "title": tab::label(t), "icon": t.icon, "loading": t.loading, "asleep": t.view.is_none() }))
             .collect();
         let settings = self.shared.settings.borrow();
         let buttons: Vec<_> = self
@@ -518,8 +538,8 @@ impl Browser {
             "tabs": tabs,
             "active": active.id,
             "url": address::display(&active.url),
-            "back": active.back,
-            "forward": active.forward,
+            "back": active.back || !active.past.is_empty(),
+            "forward": active.forward || !active.future.is_empty(),
             "loading": active.loading,
             "favorite": self.data.is_favorite(&active.url),
             "canFavorite": address::is_web(&active.url),

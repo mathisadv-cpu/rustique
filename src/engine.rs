@@ -1,10 +1,15 @@
 //! Accès direct à WebView2 pour ce que wry n'expose pas.
 
-use crate::{Msg, Proxy, extensions::Extension, settings::*, tab::read};
+use crate::{
+    Msg, Proxy, TabEvent,
+    extensions::Extension,
+    settings::*,
+    tab::read,
+};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{cell::RefCell, path::Path, rc::Rc};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
-use windows::core::{BOOL, HSTRING, Interface, Result};
+use windows::core::{BOOL, HSTRING, Interface, Result, w};
 use wry::{MemoryUsageLevel, WebView, WebViewExtWindows};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,12 +32,12 @@ pub struct Wipe {
     pub hours: u32,
 }
 
-fn profile(view: &WebView) -> Result<ICoreWebView2Profile> {
-    unsafe { view.webview().cast::<ICoreWebView2_13>()?.Profile() }
+fn profile(core: &ICoreWebView2) -> Result<ICoreWebView2Profile> {
+    unsafe { core.cast::<ICoreWebView2_13>()?.Profile() }
 }
 
 /// Réglages communs à toutes les pages d'un profil. Un WebView2 ancien ignore ceux qu'il n'a pas.
-pub fn apply_profile(view: &WebView, s: &Settings) -> Result<()> {
+pub fn apply_profile(view: &ICoreWebView2, s: &Settings) -> Result<()> {
     let profile = profile(view)?;
     unsafe {
         profile.SetPreferredColorScheme(match s.theme {
@@ -55,7 +60,7 @@ pub fn apply_profile(view: &WebView, s: &Settings) -> Result<()> {
     }
 }
 
-pub fn default_downloads(view: &WebView) -> String {
+pub fn default_downloads(view: &ICoreWebView2) -> String {
     profile(view).and_then(|p| read(|s| unsafe { p.DefaultDownloadFolderPath(s) })).unwrap_or_default()
 }
 
@@ -80,9 +85,9 @@ pub fn smart_screen(view: &WebView, on: bool) -> Result<()> {
     unsafe { view.webview().Settings()?.cast::<ICoreWebView2Settings8>()?.SetIsReputationCheckingRequired(on) }
 }
 
-pub fn user_agent(view: &WebView) -> String {
+pub fn user_agent(view: &ICoreWebView2) -> String {
     let get = || unsafe {
-        let s = view.webview().Settings()?.cast::<ICoreWebView2Settings2>()?;
+        let s = view.Settings()?.cast::<ICoreWebView2Settings2>()?;
         read(|p| s.UserAgent(p))
     };
     get().unwrap_or_default()
@@ -95,7 +100,7 @@ pub fn set_shown(view: &WebView, shown: bool, saver: bool) {
 }
 
 /// `done` part à la fin de l'effacement.
-pub fn wipe(view: &WebView, what: Wipe, proxy: &Proxy, done: Msg) -> Result<()> {
+pub fn wipe(view: &ICoreWebView2, what: Wipe, proxy: &Proxy, done: Msg) -> Result<()> {
     let mut kinds = 0;
     for (on, kind) in [
         (what.history, COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY.0),
@@ -129,7 +134,7 @@ pub fn wipe(view: &WebView, what: Wipe, proxy: &Proxy, done: Msg) -> Result<()> 
     }
 }
 
-pub fn list_permissions(view: &WebView, proxy: &Proxy) -> Result<()> {
+pub fn list_permissions(view: &ICoreWebView2, proxy: &Proxy) -> Result<()> {
     let proxy = proxy.clone();
     unsafe {
         profile(view)?.cast::<ICoreWebView2Profile4>()?.GetNonDefaultPermissionSettings(
@@ -157,7 +162,7 @@ pub fn list_permissions(view: &WebView, proxy: &Proxy) -> Result<()> {
     }
 }
 
-pub fn forget_permission(view: &WebView, origin: &str, kind: i32, proxy: &Proxy) -> Result<()> {
+pub fn forget_permission(view: &ICoreWebView2, origin: &str, kind: i32, proxy: &Proxy) -> Result<()> {
     let proxy = proxy.clone();
     unsafe {
         profile(view)?.cast::<ICoreWebView2Profile4>()?.SetPermissionState(
@@ -172,7 +177,7 @@ pub fn forget_permission(view: &WebView, origin: &str, kind: i32, proxy: &Proxy)
     }
 }
 
-pub fn add_extension(view: &WebView, mut ext: Extension, proxy: &Proxy) -> Result<()> {
+pub fn add_extension(view: &ICoreWebView2, mut ext: Extension, proxy: &Proxy) -> Result<()> {
     let proxy = proxy.clone();
     let dir = HSTRING::from(ext.dir.as_path());
     unsafe {
@@ -195,7 +200,7 @@ pub fn add_extension(view: &WebView, mut ext: Extension, proxy: &Proxy) -> Resul
 type Found = Box<dyn FnOnce(&ICoreWebView2BrowserExtension) -> Result<()>>;
 
 /// Envoie la liste des extensions, après avoir agi sur l'une d'elles si demandé.
-fn extensions(view: &WebView, proxy: &Proxy, mut act: Option<(String, Found)>) -> Result<()> {
+fn extensions(view: &ICoreWebView2, proxy: &Proxy, mut act: Option<(String, Found)>) -> Result<()> {
     let proxy = proxy.clone();
     unsafe {
         profile(view)?.cast::<ICoreWebView2Profile7>()?.GetBrowserExtensions(
@@ -223,11 +228,11 @@ fn extensions(view: &WebView, proxy: &Proxy, mut act: Option<(String, Found)>) -
     }
 }
 
-pub fn list_extensions(view: &WebView, proxy: &Proxy) -> Result<()> {
+pub fn list_extensions(view: &ICoreWebView2, proxy: &Proxy) -> Result<()> {
     extensions(view, proxy, None)
 }
 
-pub fn enable_extension(view: &WebView, id: &str, on: bool, proxy: &Proxy) -> Result<()> {
+pub fn enable_extension(view: &ICoreWebView2, id: &str, on: bool, proxy: &Proxy) -> Result<()> {
     let done = proxy.clone();
     let act: Found = Box::new(move |e| unsafe {
         e.Enable(
@@ -241,7 +246,7 @@ pub fn enable_extension(view: &WebView, id: &str, on: bool, proxy: &Proxy) -> Re
     extensions(view, proxy, Some((id.into(), act)))
 }
 
-pub fn remove_extension(view: &WebView, id: &str, proxy: &Proxy) -> Result<()> {
+pub fn remove_extension(view: &ICoreWebView2, id: &str, proxy: &Proxy) -> Result<()> {
     let done = proxy.clone();
     let act: Found = Box::new(move |e| unsafe {
         e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
@@ -250,4 +255,66 @@ pub fn remove_extension(view: &WebView, id: &str, proxy: &Proxy) -> Result<()> {
         })))
     });
     extensions(view, proxy, Some((id.into(), act)))
+}
+
+/// La page produit-elle du son, ou l'a-t-elle seulement coupé ?
+pub fn is_playing(core: &ICoreWebView2) -> bool {
+    let mut on = BOOL(0);
+    let asked = core.cast::<ICoreWebView2_8>().and_then(|c| unsafe { c.IsDocumentPlayingAudio(&mut on) });
+    asked.is_ok() && on.as_bool()
+}
+
+/// Fige une page cachée ; elle repart d'elle-même quand on la montre.
+pub fn suspend(core: &ICoreWebView2) {
+    if let Ok(core) = core.cast::<ICoreWebView2_3>() {
+        unsafe {
+            let _ = core.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        }
+    }
+}
+
+/// Demande les pages précédentes et suivantes d'un onglet, que WebView2 n'expose pas autrement.
+pub fn navigation_history(
+    core: &ICoreWebView2,
+    id: u32,
+    proxy: &Proxy,
+    answer: impl FnOnce(String) -> TabEvent + 'static,
+) -> Result<()> {
+    let proxy = proxy.clone();
+    let mut answer = Some(answer);
+    unsafe {
+        core.CallDevToolsProtocolMethod(
+            w!("Page.getNavigationHistory"),
+            w!("{}"),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, json| {
+                if let Some(answer) = answer.take() {
+                    let _ = proxy.send_event(Msg::Tab(id, answer(json)));
+                }
+                Ok(())
+            })),
+        )
+    }
+}
+
+/// Ouvre une page en exécutant `script` avant les siens. `slot` reçoit de quoi le retirer ensuite.
+pub fn load_with(core: &ICoreWebView2, script: &str, url: &str, slot: &Rc<RefCell<String>>) -> Result<()> {
+    let (page, slot, url) = (core.clone(), slot.clone(), HSTRING::from(url));
+    unsafe {
+        core.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(script),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
+                slot.replace(id);
+                page.Navigate(&url)
+            })),
+        )
+    }
+}
+
+pub fn remove_script(core: &ICoreWebView2, slot: &RefCell<String>) {
+    let id = slot.take();
+    if !id.is_empty() {
+        unsafe {
+            let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id));
+        }
+    }
 }

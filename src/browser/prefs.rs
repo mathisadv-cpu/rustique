@@ -22,7 +22,7 @@ impl Browser {
     pub(super) fn prefs_command(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::PageReady => {
-                let _ = engine::list_permissions(&self.web, &self.proxy);
+                let _ = engine::list_permissions(&self.web(), &self.proxy);
                 self.update_page();
             }
             Cmd::OpenUrl { url } => {
@@ -69,10 +69,18 @@ impl Browser {
                     // Les visites sans date viennent d'une ancienne version.
                     self.data.history.retain(|p| p.at < since && p.at > 0);
                     self.closed.clear();
+                    for tab in &mut self.tabs {
+                        tab.past.clear();
+                        tab.future.clear();
+                    }
                     self.save();
                 }
+                if what.cookies {
+                    // Les sessions gardées pour les onglets en veille en font partie.
+                    self.tabs.iter_mut().filter_map(|t| t.asleep.as_mut()).for_each(|a| a.store.clear());
+                }
                 let done = Msg::Notice("Les données choisies sont effacées.".into());
-                if let Err(e) = engine::wipe(&self.web, what, &self.proxy, done) {
+                if let Err(e) = engine::wipe(&self.web(), what, &self.proxy, done) {
                     self.say(&format!("Effacement impossible : {e}"));
                 }
             }
@@ -81,7 +89,7 @@ impl Browser {
                 Err(e) => self.say(&format!("Inscription impossible : {e}")),
             },
             Cmd::ForgetPermission { origin, kind } => {
-                let _ = engine::forget_permission(&self.web, &origin, kind, &self.proxy);
+                let _ = engine::forget_permission(&self.web(), &origin, kind, &self.proxy);
             }
             Cmd::History { text } => {
                 let q = text.trim().to_lowercase();
@@ -174,7 +182,7 @@ impl Browser {
             }
             Cmd::RemoveExtension { id } => {
                 self.popup = None;
-                let _ = engine::remove_extension(&self.web, &id, &self.proxy);
+                let _ = engine::remove_extension(&self.web(), &id, &self.proxy);
                 if let Some(i) = self.data.extensions.iter().position(|e| e.id == id) {
                     let ext = self.data.extensions.remove(i);
                     if ext.shop != Shop::Folder {
@@ -186,7 +194,7 @@ impl Browser {
             }
             Cmd::EnableExtension { id, on } => {
                 self.popup = None;
-                let _ = engine::enable_extension(&self.web, &id, on, &self.proxy);
+                let _ = engine::enable_extension(&self.web(), &id, on, &self.proxy);
             }
             Cmd::ExtensionPopup { id } => self.open_popup(id),
             Cmd::ExtensionOptions { id } => {
@@ -236,7 +244,7 @@ impl Browser {
                 self.update_page();
             }
             Msg::PermissionsChanged => {
-                let _ = engine::list_permissions(&self.web, &self.proxy);
+                let _ = engine::list_permissions(&self.web(), &self.proxy);
             }
             Msg::ExtensionFetched { manual, result } => self.fetched(manual, result),
             Msg::ExtensionAdded(Ok(mut ext)) => {
@@ -245,7 +253,7 @@ impl Browser {
                     // Une mise à jour ne réactive pas une extension que l'on avait coupée.
                     if !self.data.extensions[i].enabled {
                         ext.enabled = false;
-                        let _ = engine::enable_extension(&self.web, &ext.id, false, &self.proxy);
+                        let _ = engine::enable_extension(&self.web(), &ext.id, false, &self.proxy);
                     }
                 }
                 if ext.shop != Shop::Folder {
@@ -261,7 +269,7 @@ impl Browser {
             }
             Msg::ExtensionAdded(Err(e)) => self.say(&format!("Extension refusée par le moteur : {e}")),
             Msg::ExtensionsChanged => {
-                let _ = engine::list_extensions(&self.web, &self.proxy);
+                let _ = engine::list_extensions(&self.web(), &self.proxy);
             }
             Msg::Extensions(list) => {
                 let mut missing = vec![];
@@ -296,7 +304,9 @@ impl Browser {
         let settings = settings.clean();
         let zoom = settings.zoom != self.shared.settings.borrow().zoom;
         self.shared.settings.replace(settings);
-        self.apply_settings();
+        self.apply_interface();
+        let web = self.web();
+        self.prepare(&web);
         let settings = self.shared.settings.borrow().clone();
         for tab in self.tabs.iter().filter(|t| !address::is_settings(&t.url)) {
             if let Some(view) = &tab.view {
@@ -315,16 +325,12 @@ impl Browser {
         self.refresh();
     }
 
-    /// Réglages qui touchent tout un profil ou la fenêtre.
-    pub(super) fn apply_settings(&self) {
-        let mut s = self.shared.settings.borrow().clone();
-        if s.download_folder.is_empty() {
-            s.download_folder = self.default_downloads.clone();
-        }
-        let _ = engine::apply_profile(&self.web, &s);
-        let _ = engine::apply_profile(&self.ui, &s);
+    /// Réglages de la barre d'outils, des paramètres et de la fenêtre.
+    pub(super) fn apply_interface(&self) {
+        let s = self.profile_settings();
+        let _ = engine::apply_profile(&self.ui.webview(), &s);
         let settings_tabs = self.tabs.iter().filter(|t| address::is_settings(&t.url)).filter_map(|t| t.view.as_ref());
-        for view in [&self.web, &self.ui].into_iter().chain(settings_tabs) {
+        for view in [&self.ui].into_iter().chain(settings_tabs) {
             let _ = engine::smart_screen(view, s.smart_screen);
         }
         self.window.set_theme(match s.theme {
@@ -343,7 +349,7 @@ impl Browser {
         }
         self.save();
         let wipes = what.history || what.cookies || what.cache;
-        if !wipes || engine::wipe(&self.web, what, &self.proxy, Msg::Exit).is_err() {
+        if !wipes || engine::wipe(&self.web(), what, &self.proxy, Msg::Exit).is_err() {
             self.quit = true;
             return;
         }
@@ -406,7 +412,7 @@ impl Browser {
     }
 
     fn install(&mut self, ext: Extension) {
-        if let Err(e) = engine::add_extension(&self.web, ext, &self.proxy) {
+        if let Err(e) = engine::add_extension(&self.web(), ext, &self.proxy) {
             self.say(&format!("Extensions indisponibles, mettez WebView2 à jour ({e})"));
         }
     }
@@ -494,7 +500,7 @@ impl Browser {
             .build_as_child(&self.window);
         match built {
             Ok(view) => {
-                let _ = tab::watch_requests(&view, &self.shared, &self.proxy);
+                let _ = tab::watch_requests(&view, 0, &self.shared, &self.proxy);
                 let _ = tab::watch_keys(&view, false, &self.proxy);
                 let _ = tab::watch_popup(&view, &self.proxy);
                 let _ = view.focus();
@@ -527,7 +533,6 @@ impl Browser {
 }
 
 fn zoom_of(view: &WebView) -> Option<f64> {
-    use wry::WebViewExtWindows;
     let mut zoom = 0.0;
     unsafe { view.controller().ZoomFactor(&mut zoom).ok()? };
     Some(zoom)

@@ -76,7 +76,11 @@ pub struct Settings {
     // Système
     pub languages: String,
     pub hardware: bool,
+    /// Alléger les pages cachées et figer la fenêtre réduite.
     pub memory_saver: bool,
+    /// Secondes avant de mettre en veille un onglet caché ; 0 : jamais.
+    pub sleep_after: u32,
+    pub awake_sites: String,
     pub proxy: Proxy,
     pub proxy_server: String,
     pub user_agent: String,
@@ -126,6 +130,8 @@ impl Default for Settings {
             languages: String::new(),
             hardware: true,
             memory_saver: true,
+            sleep_after: 60,
+            awake_sites: String::new(),
             proxy: Proxy::System,
             proxy_server: String::new(),
             user_agent: String::new(),
@@ -175,8 +181,19 @@ impl Settings {
         // Ces deux valeurs finissent dans la ligne de commande du moteur.
         self.languages.retain(|c| c.is_ascii_alphanumeric() || "-,".contains(c));
         self.proxy_server.retain(|c| c.is_ascii_alphanumeric() || "-._:/[]=;".contains(c));
+        if self.sleep_after > 0 {
+            self.sleep_after = self.sleep_after.max(5);
+        }
         self.user_agent.retain(|c| !c.is_control());
         self
+    }
+
+    /// Site que l'utilisateur veut garder actif ; `exemple.fr` vaut aussi pour `www.exemple.fr`.
+    pub fn stays_awake(&self, host: &str) -> bool {
+        self.awake_sites.split_whitespace().any(|site| {
+            let site = site.split("://").last().unwrap_or(site).split('/').next().unwrap_or(site);
+            !site.is_empty() && host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        })
     }
 
     /// Modèle d'URL où `%s` est le texte cherché.
@@ -242,6 +259,13 @@ mod tests {
         assert_eq!(s.with("zoom", 150.into()).unwrap().zoom, 150);
         assert!(s.with("zoom", "x".into()).is_none());
         assert!(s.with("inconnu", 1.into()).is_none());
+    }
+
+    #[test]
+    fn awake_sites() {
+        let s = Settings { awake_sites: "https://a.fr/x\nmail.b.com".into(), ..Default::default() };
+        assert!(s.stays_awake("a.fr") && s.stays_awake("www.a.fr") && s.stays_awake("mail.b.com"));
+        assert!(!s.stays_awake("aa.fr") && !s.stays_awake("b.com"));
     }
 
     #[test]

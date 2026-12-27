@@ -95,6 +95,12 @@ pub enum TabEvent {
     /// Page `http://` arrêtée pour essayer en HTTPS.
     Insecure(String),
     Close,
+    /// Réponse de la page avant une mise en veille.
+    Probed(tab::Probe),
+    /// La même, avec les pages précédentes et suivantes.
+    Visited(tab::Probe, String),
+    /// Retour à une page d'avant la veille, avec les pages que la vue connaît.
+    Rewind(String),
     Fullscreen(bool),
 }
 
@@ -169,8 +175,14 @@ fn main() {
                 _ => {}
             },
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                save_at = None;
-                browser.save();
+                let now = Instant::now();
+                if save_at.is_some_and(|t| now >= t) {
+                    save_at = None;
+                    browser.save();
+                }
+                if browser.next_sleep().is_some_and(|t| now >= t) {
+                    browser.sleep_due();
+                }
             }
             _ => {}
         }
@@ -193,6 +205,7 @@ fn main() {
         if browser.dirty && save_at.is_none() {
             save_at = Some(Instant::now() + Duration::from_secs(2));
         }
-        *flow = save_at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+        let next = save_at.into_iter().chain(browser.next_sleep()).min();
+        *flow = next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
     });
 }

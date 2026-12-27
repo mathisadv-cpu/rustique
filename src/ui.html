@@ -11,6 +11,7 @@ button:hover:not(:disabled){background:var(--hover)}button:disabled{opacity:.32}
 #tabs{display:flex;overflow:hidden}
 .tab{display:flex;align-items:center;gap:8px;flex:0 1 220px;height:34px;padding:0 5px 0 12px;border-radius:9px 9px 0 0;color:var(--soft)}
 .tab:hover{background:var(--hover)}.tab.on{background:var(--front);color:var(--ink);flex-shrink:.4}
+.tab.zzz img,.tab.zzz span{opacity:.55}
 .tab img,.tab i{flex:none;width:16px;height:16px}
 .tab i{border-radius:50%;border:2px solid var(--soft);opacity:.5}
 .tab.load i{border-top-color:var(--rust);opacity:1;animation:spin .8s linear infinite}
@@ -65,7 +66,7 @@ function tabNode(t){
   const icon=!t.loading&&/^(https?|data):/.test(t.icon)?el('img',{src:t.icon,alt:'',onerror(){this.replaceWith(el('i'))}}):el('i')
   const x=el('button',{textContent:'✕',title:'Fermer (Ctrl+W)',onclick:e=>{e.stopPropagation();send('close',{id:t.id})}})
   x.setAttribute('aria-label','Fermer '+t.title)
-  return el('div',{className:'tab'+(t.id===state.active?' on':'')+(t.loading?' load':''),title:t.title,
+  return el('div',{className:'tab'+(t.id===state.active?' on':'')+(t.loading?' load':'')+(t.asleep?' zzz':''),title:t.title+(t.asleep?' (en veille)':''),
     onmousedown:e=>{if(e.button===0&&!e.target.closest('button'))send('select',{id:t.id});if(e.button===1)e.preventDefault()},
     onauxclick:e=>{if(e.button===1)send('close',{id:t.id})}},icon,el('span',{textContent:t.title}),x)
 }

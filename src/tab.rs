@@ -1,7 +1,14 @@
 //! Un onglet : une vue WebView2 et les événements qu'elle envoie.
 
 use crate::{Cmd, Msg, Proxy, TabEvent, address, settings::Settings};
-use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc};
+use serde::Deserialize;
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    time::Instant,
+};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::UI::Input::KeyboardAndMouse::*,
@@ -19,9 +26,28 @@ pub struct Shared {
     pub no_https: RefCell<HashSet<String>>,
     /// Téléchargements en attente d'un emplacement.
     saves: RefCell<Vec<Option<Save>>>,
+    /// Téléchargements lancés par chaque onglet.
+    downloads: RefCell<HashMap<u32, Vec<ICoreWebView2DownloadOperation>>>,
+    /// Onglets qui ont ouvert une fenêtre et peuvent en attendre une réponse.
+    openers: RefCell<HashSet<u32>>,
 }
 
 impl Shared {
+    /// Libérer cet onglet couperait-il un téléchargement ou une fenêtre de connexion ?
+    pub fn is_busy(&self, id: u32) -> bool {
+        let running = |op: &ICoreWebView2DownloadOperation| {
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            unsafe { op.State(&mut state).is_ok() && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS }
+        };
+        self.openers.borrow().contains(&id)
+            || self.downloads.borrow().get(&id).is_some_and(|list| list.iter().any(running))
+    }
+
+    pub fn forget(&self, id: u32) {
+        self.openers.borrow_mut().remove(&id);
+        self.downloads.borrow_mut().remove(&id);
+    }
+
     /// Reprend un téléchargement ; sans chemin, il est annulé.
     pub fn save_as(&self, index: usize, path: Option<PathBuf>) {
         let Some((args, deferral)) = self.saves.borrow_mut().get_mut(index).and_then(Option::take) else { return };
@@ -32,6 +58,49 @@ impl Shared {
             };
             let _ = deferral.Complete();
         }
+    }
+}
+
+/// État d'une page juste avant sa mise en veille.
+#[derive(Debug, Deserialize)]
+pub struct Probe {
+    pub media: bool,
+    pub typed: bool,
+    pub x: f64,
+    pub y: f64,
+    pub origin: String,
+    /// `sessionStorage` en JSON ; `None` s'il est trop gros.
+    pub store: Option<String>,
+}
+
+/// Ce qu'il faut remettre au réveil.
+#[derive(Default)]
+pub struct Asleep {
+    pub x: f64,
+    pub y: f64,
+    pub origin: String,
+    pub store: String,
+}
+
+impl Asleep {
+    /// Remet la session du site avant que ses scripts ne la cherchent.
+    pub fn script(&self) -> Option<String> {
+        let text = |s: &str| serde_json::Value::from(s).to_string();
+        (!self.store.is_empty()).then(|| {
+            format!(
+                "if(self===top&&location.origin==={}&&!sessionStorage.length)Object.entries(JSON.parse({})).forEach(([k,v])=>sessionStorage.setItem(k,v))",
+                text(&self.origin),
+                text(&self.store)
+            )
+        })
+    }
+
+    /// Revient à la même hauteur, même si la page se remplit petit à petit.
+    pub fn scroll(&self) -> String {
+        format!(
+            "(()=>{{let n=0;addEventListener('wheel',()=>n=99,{{once:true,passive:true}});const f=()=>{{if(n<12){{scrollTo({},{});if(Math.abs(scrollY-{})>2){{n++;setTimeout(f,200)}}}}}};f()}})()",
+            self.x, self.y, self.y
+        )
     }
 }
 
@@ -47,11 +116,40 @@ pub struct Tab {
     pub loading: bool,
     /// Hôte dont on tente la version HTTPS.
     pub upgrading: Option<String>,
+    /// Moment où l'onglet a été caché.
+    pub hidden: Option<Instant>,
+    /// Pas de nouvelle tentative de veille avant ce moment.
+    pub retry: Option<Instant>,
+    /// Présent de la mise en veille jusqu'à la fin du réveil.
+    pub asleep: Option<Asleep>,
+    pub restore_script: Rc<RefCell<String>>,
+    /// Pages d'avant et d'après la veille, que la nouvelle vue ne connaît pas.
+    pub past: Vec<String>,
+    pub future: Vec<String>,
+    /// Un « précédent » ou « suivant » est en cours.
+    pub moving: bool,
 }
 
 impl Tab {
     pub fn new(id: u32, title: String, url: String) -> Self {
-        Self { id, view: None, title, url, icon: String::new(), back: false, forward: false, loading: false, upgrading: None }
+        Self {
+            id,
+            view: None,
+            title,
+            url,
+            icon: String::new(),
+            back: false,
+            forward: false,
+            loading: false,
+            upgrading: None,
+            hidden: None,
+            retry: None,
+            asleep: None,
+            restore_script: Rc::default(),
+            past: vec![],
+            future: vec![],
+            moving: false,
+        }
     }
 
     pub fn load(&mut self, url: String) {
@@ -201,12 +299,12 @@ pub fn watch(view: &WebView, id: u32, shared: &Rc<Shared>, proxy: &Proxy) -> Res
             &mut token,
         )?;
     }
-    watch_requests(view, shared, proxy)?;
+    watch_requests(view, id, shared, proxy)?;
     watch_keys(view, false, proxy)
 }
 
 /// Fenêtres, autorisations et téléchargements demandés par une page.
-pub fn watch_requests(view: &WebView, shared: &Rc<Shared>, proxy: &Proxy) -> Result<()> {
+pub fn watch_requests(view: &WebView, id: u32, shared: &Rc<Shared>, proxy: &Proxy) -> Result<()> {
     let core = view.webview();
     let mut token = 0;
     unsafe {
@@ -227,6 +325,8 @@ pub fn watch_requests(view: &WebView, shared: &Rc<Shared>, proxy: &Proxy) -> Res
                 if !sized.as_bool() {
                     args.SetHandled(true)?;
                     let _ = sender.send_event(Msg::Open(read(|p| args.Uri(p))?));
+                } else {
+                    state.openers.borrow_mut().insert(id);
                 }
                 Ok(())
             })),
@@ -263,6 +363,8 @@ pub fn watch_requests(view: &WebView, shared: &Rc<Shared>, proxy: &Proxy) -> Res
             core.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
+                    let operation = args.DownloadOperation()?;
+                    state.downloads.borrow_mut().entry(id).or_default().push(operation);
                     if !state.settings.borrow().download_ask {
                         return Ok(());
                     }
@@ -365,8 +467,8 @@ fn shortcut(key: u16, ctrl: bool, shift: bool, alt: bool, toolbar: bool) -> Opti
         (false, true, false) => match vk {
             VK_HOME => Cmd::Home,
             VK_D => Cmd::FocusAddress,
-            VK_LEFT if toolbar => Cmd::Back,
-            VK_RIGHT if toolbar => Cmd::Forward,
+            VK_LEFT => Cmd::Back,
+            VK_RIGHT => Cmd::Forward,
             _ => return None,
         },
         (false, false, false) => match vk {

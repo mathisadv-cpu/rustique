@@ -96,10 +96,14 @@ const sections=[
  ['downloadAsk','Demander où enregistrer chaque fichier','','check']]],
 ['favoris','Favoris',[{custom:'favs'}]],
 ['historique','Historique',[{custom:'history'}]],
+['memoire','Mémoire',[
+ ['sleepAfter','Mettre en veille les onglets cachés',"Un onglet en veille libère sa mémoire et se recharge quand vous y revenez, au même endroit.",'select',{0:'Jamais',15:'Après 15 secondes',60:'Après 1 minute',300:'Après 5 minutes',1800:'Après 30 minutes',7200:'Après 2 heures'}],
+ ['awakeSites','Sites toujours actifs','Un par ligne, par exemple web.whatsapp.com.','area'],
+ ['memorySaver','Alléger les pages cachées et figer la fenêtre réduite','','check'],
+ {custom:'awake'}]],
 ['systeme','Système',[
  ['languages','Langues demandées aux sites','Par ordre de préférence, par exemple fr-FR,fr,en. Vide : celle de Windows. '+RESTART,'text'],
  ['hardware','Accélération graphique',"À couper si l'affichage scintille. "+RESTART,'check'],
- ['memorySaver','Économiser la mémoire des onglets cachés','','check'],
  ['proxy','Proxy',RESTART,'select',{system:'Celui de Windows',none:'Aucun',custom:'Personnalisé'}],
  ['proxyServer','Adresse du proxy','Par exemple socks5://127.0.0.1:9050','text',null,s=>s.proxy==='custom'],
  ['userAgent','Identité du navigateur (user agent)','Vide : celle de WebView2.','text'],
@@ -158,6 +162,7 @@ history(){
  window.showHistory=pages=>list.replaceChildren(...(pages.length?pages.map(p=>{const r=el('div',{className:'page'},el('div',{},el('a',{href:'#',textContent:p.title||p.url,style:'display:block',onclick(e){e.preventDefault();send('openUrl',{url:p.url})}}),el('small',{textContent:(p.at?new Date(p.at*1000).toLocaleString('fr-FR',{dateStyle:'medium',timeStyle:'short'})+' · ':'')+p.url})),btn('Supprimer',()=>{r.remove();send('removeHistory',{url:p.url})}));return r}):[el('p',{className:'muted',textContent:'Rien à afficher.'})]))
  return el('div',{},el('div',{className:'line',style:'margin-bottom:16px'},q),list)
 },
+awake(){return el('p',{className:'muted',textContent:"Restent toujours éveillés : les onglets qui jouent du son, qui téléchargent, qui contiennent un texte en cours de saisie, ou dont vous avez autorisé les notifications."})},
 about(){
  const v=el('span');controls.push(()=>v.textContent=`Rustique ${state.version}, avec le moteur WebView2 ${state.engine}`)
  return row('Version','',el('div',{className:'line'},v,btn('Rechercher une mise à jour',()=>send('checkUpdate'))),true)

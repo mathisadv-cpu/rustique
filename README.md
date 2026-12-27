@@ -12,6 +12,7 @@ Un navigateur web léger pour Windows, écrit en Rust.
 - Une page de paramètres complète : démarrage, recherche, apparence, confidentialité, autorisations des sites, téléchargements, proxy…
 - Onglets, favoris, suggestions tirées de l'historique, reprise des onglets au démarrage
 - Une seule barre pour les adresses et la recherche, avec le moteur de votre choix
+- Onglets cachés mis en veille pour libérer la mémoire
 - Mises à jour automatiques
 - Thème clair ou sombre, selon Windows
 - Un seul fichier de 5 Mo, à installer ou à lancer directement
@@ -47,6 +48,20 @@ uBlock Origin Lite et Dark Reader ont été essayées. WebView2 a des limites : 
 
 La barre d'outils et les paramètres vivent dans un profil séparé, hors de portée des extensions.
 
+## Mémoire
+
+Un onglet caché depuis une minute est mis en veille : sa page est libérée, puis rechargée quand vous y revenez, à la même hauteur et avec ses pages précédentes. Restent éveillés les onglets qui jouent du son, qui téléchargent, qui contiennent un texte en cours de saisie, dont vous avez autorisé les notifications, ou que vous avez choisis. Le délai se règle dans Paramètres, Mémoire.
+
+Avec six onglets ouverts (Wikipédia deux fois, GitHub, MDN, rust-lang.org, OpenStreetMap), après 75 secondes :
+
+| | 0.2.0 | 0.3.0 |
+| --- | --- | --- |
+| Mémoire vive occupée | 534 Mo | 289 Mo |
+| Fenêtre réduite | 534 Mo | 226 Mo |
+| Accueil seul | 115 Mo | 104 Mo |
+
+Ces chiffres additionnent la mémoire vive privée de Rustique et de tous ses processus WebView2. Ils varient selon les sites et le PC. La page affichée, elle, pèse à peu près autant qu'avant.
+
 ## Mises à jour
 
 Au démarrage puis toutes les six heures, Rustique demande à GitHub s'il existe une version plus récente. Si oui, il la télécharge, compare son empreinte SHA-256 à celle publiée par GitHub, puis remplace son exécutable. Un bouton « Redémarrer » apparaît ; sinon la nouvelle version sert au prochain lancement.
@@ -67,10 +82,10 @@ cargo run --release
 L'installateur se crée avec [Inno Setup 6](https://jrsoftware.org/isinfo.php), après la compilation :
 
 ```sh
-iscc /DVersion=0.2.0 installer\rustique.iss
+iscc /DVersion=0.3.0 installer\rustique.iss
 ```
 
-Pour publier une version, changez `version` dans `Cargo.toml`, puis poussez un tag du même numéro (`v0.2.0`) : GitHub Actions compile et crée la release.
+Pour publier une version, changez `version` dans `Cargo.toml`, puis poussez un tag du même numéro (`v0.3.0`) : GitHub Actions compile et crée la release.
 
 ## Licence
 
